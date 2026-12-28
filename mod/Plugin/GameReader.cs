@@ -52,19 +52,8 @@ internal static class GameReader
     static FarmingInfo? Farming(Game game, DateTimeOffset now)
     {
         if (Entity<FarmingEntity>(game, "MelvorBase:Farming") is not { } farming) return null;
-        int ready = 0, growing = 0, empty = 0;
-        DateTimeOffset? next = null;
-        foreach (ActiveFarmingPlot plot in farming.Passive.ActivePlots.Values.Where(p => p.IsPurchased))
-        {
-            if (plot.CanHarvest) ready++;
-            else if (plot.CanPlant) empty++;
-            else if (Due(plot.State.Timer, now) is { } due)
-            {
-                growing++;
-                if (next == null || due < next) next = due;
-            }
-        }
-        return new FarmingInfo(ready, growing, empty, next);
+        return PlotSorting.Count(farming.Passive.ActivePlots.Values.Where(p => p.IsPurchased).Select(plot =>
+            new PlotReading(plot.CanHarvest, plot.State.CanPlant, plot.State.CanWater, Due(plot.State.Timer, now))));
     }
 
     static RanchingInfo? Ranching(Game game, DateTimeOffset now)
