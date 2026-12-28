@@ -168,11 +168,16 @@ public class AlertsTests
         Assert.Equal("error", resolved.Severity);
         Assert.Equal("Runes are no longer low", resolved.Title);
 
-        // No spell also resolves an open rune alert.
+        // No spell or spell with no rune costs also resolves an open rune alert.
         Assert.Single(alerts.Update(Snap(t.AddSeconds(15), combat: Combat(spell: spellErr))));
         AlertEvent noSpell = Assert.Single(alerts.Update(Snap(t.AddSeconds(20), combat: Combat(spell: null))));
         Assert.Equal("resolved", noSpell.State);
-        Assert.Equal("No spell selected", noSpell.Title);
+        Assert.Equal("No runes needed", noSpell.Title);
+
+        Assert.Single(alerts.Update(Snap(t.AddSeconds(22), combat: Combat(spell: spellErr))));
+        AlertEvent freeSpell = Assert.Single(alerts.Update(Snap(t.AddSeconds(24), combat: Combat(spell: new SpellInfo("free", [])))));
+        Assert.Equal("resolved", freeSpell.State);
+        Assert.Equal("No runes needed", freeSpell.Title);
 
         // Combat ending resolves an open rune alert as "The fight ended".
         Assert.Single(alerts.Update(Snap(t.AddSeconds(25), combat: Combat(spell: spellErr))));
@@ -295,11 +300,14 @@ public class AlertsTests
         Assert.Empty(alerts.Update(Snap(t.AddSeconds(10),
             farming: new FarmingInfo(0, 0, 0, 2, null, [new Supply("wine", 200, null)]))));
 
-        // Plots planted and item no longer listed (or > 18h) -> resolves as warn.
+        // Plots planted and item no longer listed -> resolves as warn with neutral title.
         AlertEvent resolved = Assert.Single(alerts.Update(Snap(t.AddSeconds(15),
             farming: new FarmingInfo(0, 2, 0, 0, null, []))));
         Assert.Equal("resolved", resolved.State);
         Assert.Equal("warn", resolved.Severity);
+        Assert.Equal("No automation uses it now", resolved.Title);
+        Assert.Equal("wine", resolved.Fields["item_id"]);
+        Assert.Null(resolved.Fields["quantity"]);
     }
 
     [Fact]
@@ -342,6 +350,19 @@ public class AlertsTests
         Assert.Equal("wine_b", resolved.Fields["item_id"]);
         Assert.Equal(200, resolved.Fields["quantity"]);
         Assert.Equal("Farming automation items are no longer low", resolved.Title);
+
+        // If wine_b drops out of the list while wine_a remains > 18h, it resolves with the neutral title.
+        Assert.Single(alerts.Update(Snap(t.AddSeconds(10), farming: new FarmingInfo(0, 2, 0, 0, null, [
+            new Supply("wine_a", 500, t.AddHours(24)),
+            new Supply("wine_b", 10, t.AddHours(10)),
+        ]))));
+        AlertEvent stopped = Assert.Single(alerts.Update(Snap(t.AddSeconds(15), farming: new FarmingInfo(0, 2, 0, 0, null, [
+            new Supply("wine_a", 500, t.AddHours(24)),
+        ]))));
+        Assert.Equal("resolved", stopped.State);
+        Assert.Equal("wine_b", stopped.Fields["item_id"]);
+        Assert.Null(stopped.Fields["quantity"]);
+        Assert.Equal("No automation uses it now", stopped.Title);
     }
 
     [Fact]

@@ -51,4 +51,5 @@ Farming automation items (`farming.automation_items`): an item at 0 a day or les
 
 - That new values match the screen.
 - `runs_out_at` for ammo, and `runs_out_at` after a wake from sleep (not yet checked).
+- Whether `GetWineUsageEstimate()` leaves out a plot giving its bonus.
 - How long a snapshot takes on a large save.

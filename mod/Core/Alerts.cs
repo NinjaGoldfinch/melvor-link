@@ -208,7 +208,7 @@ public sealed class Alerts(string session, AlertSettings? settings = null)
 
         if (combat.Spell is not { } spell || spell.Runes.Count == 0)
         {
-            ResolveIfOpen("runes", snapshot.Character, snapshot.TakenAt, "No spell selected",
+            ResolveIfOpen("runes", snapshot.Character, snapshot.TakenAt, "No runes needed",
                 RuneFields(snapshot.Character, combat.Spell?.Id, null, null, null), events);
             return;
         }
@@ -311,8 +311,9 @@ public sealed class Alerts(string session, AlertSettings? settings = null)
         {
             _open.Remove("wine");
             Supply? shown = items.FirstOrDefault(i => i.Id == open.ItemId);
+            string? title = shown == null ? "No automation uses it now" : null;
             events.Add(ResolveEvent("wine", open, snapshot.Character, at,
-                SupplyFields(snapshot.Character, shown?.Id ?? open.ItemId, shown?.Quantity, shown?.RunsOutAt)));
+                SupplyFields(snapshot.Character, shown?.Id ?? open.ItemId, shown?.Quantity, shown?.RunsOutAt), title));
             return;
         }
 
