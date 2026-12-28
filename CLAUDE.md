@@ -1,6 +1,8 @@
 # CLAUDE.md
 
-- `just check` is the gate. A change must pass it.
+- `just check` is the gate. A change must pass it. Run it as `timeout 300 just check < /dev/null`.
+- A `dotnet build` of your own needs `--no-restore -m:1 -p:UseSharedCompilation=false`. Without `-m:1` it fails in the sandbox with "0 Error(s)".
+- Put a time limit on any command that builds or tests, and keep it apart from commands that write files.
 - Never commit a DLL, or code copied out of the game or from another mod. Melvor Mod Loader's licence allows small, credited excerpts only.
 - **You cannot run the game.** Compiling proves that names exist, not that values are right. Say in the pull request what the owner must look at in the game, as a short list.
 - Put logic in `mod/Core`, with tests. `mod/Plugin` only reads the game and calls Core.

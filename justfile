@@ -5,7 +5,9 @@
 export MSBUILDDISABLENODEREUSE := "1"
 export DOTNET_CLI_TELEMETRY_OPTOUT := "1"
 export DOTNET_NOLOGO := "1"
-flags := "-c Release -p:UseSharedCompilation=false"
+# One MSBuild process (-m:1): its helpers talk over Unix sockets, which the implementer's
+# sandbox blocks. The build then fails and prints no error.
+flags := "-c Release -m:1 -p:UseSharedCompilation=false"
 
 default:
     @just --list
@@ -24,8 +26,9 @@ check-bridge:
     cargo test --workspace --locked --offline
     cargo clippy --workspace --all-targets --locked --offline -- -D warnings
 
+# The formatter's --folder reads the files without MSBuild, for the same reason as -m:1.
 check-mod:
-    dotnet format MelvorLink.slnx whitespace --no-restore --verify-no-changes
+    dotnet format whitespace . --folder --verify-no-changes
     dotnet build MelvorLink.slnx --no-restore {{flags}}
     dotnet test mod/Core.Tests --no-build --no-restore -c Release
 
