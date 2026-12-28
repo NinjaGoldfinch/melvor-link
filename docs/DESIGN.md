@@ -14,7 +14,7 @@ Statuses: **Agreed** (the owner said so), **Proposed** (recommended, not confirm
 
 `contract/examples` is the reference. One envelope: `v`, `type`, `id`. The `data` of an `event` is a `ninja-contract` v1 event. Send `state: "resolved"` with the same `dedupe_key` when a problem ends.
 
-`runs_out_at` (food, ammo, each rune) is worked out in `mod/Core` from the falls in quantity over up to 60 minutes of snapshots. It is null until there are 10 minutes of readings and some use, or when it is over 100 years off. The readings are forgotten when the character, the item or the spell changes or combat stops, and none are kept for 30 seconds after a character is opened. A wait of over 30 seconds between two snapshots, as when the PC sleeps, forgets them and starts those 30 seconds again.
+`runs_out_at` (food, ammo, each rune) is worked out in `mod/Core` from what combat used over up to 60 minutes (food eaten, ammo shot, and runes taken by spells and imbuements), and the time left is worked out from the quantity in the snapshot. Selling, upgrading, equipping or restocking is not counted as use and changes the time in proportion. It is null until there are 10 minutes of readings and some use, or when it is over 100 years off. The readings are forgotten when the character, the item or the spell changes or combat stops, and none are kept for 30 seconds after a character is opened. A wait of over 30 seconds between two snapshots, as when the PC sleeps, forgets them and starts those 30 seconds again.
 
 ## Read in the game's code (save version 0.11.9)
 
@@ -23,6 +23,7 @@ Statuses: **Agreed** (the owner said so), **Proposed** (recommended, not confirm
 - **Ammo** is needed when `CurrentWeapon.Weapon.RequiredAmmoType` is not null. The game takes an empty stack off. With none equipped the player cannot attack, but the fight goes on.
 - **Food** is eaten from the bank. Eating is automatic for everyone: it happens when a hit leaves health at or below 25% of the maximum, before modifiers (`Stats.AutoEatThreshold`). It does nothing when no food is selected or none is left. A hit larger than the health left kills before any food is eaten. So running out of food is the danger, not low health by itself.
 - **Runes** are needed when `MagicSpells.CanUseSpells` is true, which follows the attack style. They are taken from the bank; `MagicSpells.Inventory` gives how many there are. `SelectedSpell.RuneStats.RuneCosts` is the cost after modifiers, never below 1. A cast can use none (`RunePreservationChance`). Without enough of every rune, or with no spell selected, the player cannot attack, but the fight goes on. A selected imbuement uses runes of its own, which are not in that list.
+- **Combat supply use.** `combat.Food.Inventory` and `combat.MagicSpells.Inventory` are each a `TrackableInventory` of their own around the bank. Their `ItemAdded` event carries an `Item` and a `Quantity`, which is negative when items are taken; it fires only for food eaten and runes taken by spells and imbuements, not for selling, upgrading or equipping. `combat.Equipment.AmmoConsumed` fires once for each piece of ammo used, with `Item` saying which, and unequipping does not raise it. Preserved food, ammo or runes raise none of these events. All three can fire on the game's background thread during offline progress.
 - **Farming plots** use `QueuedTimer`; ranching uses `TickTimer`. Both have `TicksLeft`.
 - **A farming plot's state** is in `plot.State`, and the plot's own properties of the same names mean something narrower. `State.CanPlant` is true for every empty plot, but `plot.CanPlant` only once a crop is selected. `State.CanWater` is true for a growing or regrowing plot, watered or not, but `plot.CanWater` is false once it is watered. A plot giving its bonus can be neither planted, watered nor harvested, and its timer is the end of the bonus.
 - **Farming automations** (plant, water, harvest, compost) are paid for from the bank and the wallet each time, often in wine. When the cost cannot be paid, that step is skipped and the game logs `CantAffordAutomationEventLogEntry`. The crops already planted keep growing.
@@ -35,9 +36,10 @@ Statuses: **Agreed** (the owner said so), **Proposed** (recommended, not confirm
 - Health, food, the enemy and the farming counts matched the screen, a plot giving its bonus among them.
 - `Frame` still comes when the window is minimised: snapshots stayed 5 seconds apart.
 - Changing from one activity to another left about a second with none active. An idle alert must wait longer than that.
+- In a magic fight of over 10 minutes, `runs_out_at` for two runes and food was within 3% of the combat footer's time, measured while use was still worked out from falls in quantity.
 
 ## Only the running game can show
 
 - That new values match the screen.
-- How `runs_out_at` compares with the combat footer's own "until depleted" time.
+- `runs_out_at` for ammo, and `runs_out_at` after a wake from sleep (not yet checked).
 - How long a snapshot takes on a large save.
