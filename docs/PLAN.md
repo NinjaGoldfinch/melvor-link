@@ -62,13 +62,13 @@ The mod decides when something needs the owner, and writes each alert to its log
 
 ## 2. Mod: connection
 
-- [ ] Where alerts go is a part that can be swapped, with the bridge as the first. A Discord webhook may come later
-- [ ] One task owns the socket's sends, through a bounded queue that never blocks the game
-- [ ] Reconnect with a growing, partly random pause from 2 to 60 seconds, then send a fresh snapshot and the alerts that are still open
-- [ ] KeepAliveTimeout is set, and a read is always pending
-- [ ] A settings file: address, token, and the numbers of task 1. An unknown key is an error in the log, and the mod carries on with the defaults
-- [ ] The plugin uses it, and answers `status.get`
-- [ ] Nothing about the owner is in the code: no address of theirs, channel, topic or token
+- [x] Where alerts go is a part that can be swapped, with the bridge as the first. A Discord webhook may come later
+- [x] One task owns the socket's sends, through a bounded queue that never blocks the game
+- [x] Reconnect with a growing, partly random pause from 2 to 60 seconds, then send a fresh snapshot and the alerts that are still open
+- [x] KeepAliveTimeout is set, and a read is always pending
+- [x] A settings file: address, token, and the numbers of task 1. An unknown key is an error in the log, and the rest of the file still counts
+- [x] The plugin uses it, and answers `status.get`
+- [x] Nothing about the owner is in the code: no address of theirs, channel, topic or token
 
 ## 3. Bridge
 

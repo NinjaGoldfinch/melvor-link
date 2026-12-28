@@ -1,0 +1,30 @@
+{
+  "v": 1, "type": "snapshot", "id": "m-1041", "session": "a1b2",
+  "sent_at": "2026-12-29T06:30:01+13:00",
+  "data": {
+    "taken_at": "2026-12-29T06:30:01+13:00",
+    "game_state": "running",
+    "character": "ExampleCharacter",
+    "action": { "skill_id": "MelvorBase:Combat", "target": "Example Enemy" },
+    "combat": {
+      "hp": 310, "max_hp": 420,
+      "food": { "id": "MelvorBase:ExampleFood", "quantity": 18, "runs_out_at": "2026-12-29T07:00:01+13:00" },
+      "ammo": { "id": "MelvorBase:ExampleArrows", "quantity": 640, "runs_out_at": "2026-12-29T07:10:01+13:00" },
+      "spell": {
+        "id": "MelvorBase:ExampleSpell",
+        "runes": [
+          { "id": "MelvorBase:ExampleAirRune", "per_cast": 4, "quantity": 2000, "runs_out_at": "2026-12-29T06:50:01+13:00" },
+          { "id": "MelvorBase:ExampleMindRune", "per_cast": 1, "quantity": 1500, "runs_out_at": "2026-12-29T07:30:01+13:00" }
+        ]
+      }
+    },
+    "farming": {
+      "ready": 2, "growing": 4, "giving_bonus": 1, "empty": 0, "next_ready_at": "2026-12-29T07:10:00+13:00",
+      "automation_items": [
+        { "id": "MelvorBase:ExampleWine", "quantity": 120, "runs_out_at": "2026-12-30T06:30:01+13:00" }
+      ]
+    },
+    "ranching": { "animals": 6, "needs_attention": false, "next_feeding_at": "2026-12-29T06:42:00+13:00" },
+    "bank": { "used": 180, "max": 200 }
+  }
+}

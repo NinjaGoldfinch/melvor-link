@@ -7,7 +7,7 @@ Statuses: **Agreed** (the owner said so), **Proposed** (recommended, not confirm
 - **Agreed:** a C# mod for Melvor Idle 2 connects out over a WebSocket. A backend speaks to Discord. Alerts: death, low food or ammo, idle, farming, ranching, bank. Status on request.
 - **Agreed:** all of it is built in the factory.
 - **Proposed:** the backend is a small Rust bridge. It sends alerts to `ninja-notify`'s `POST /v1/events` and has its own Discord application for `/melvor status`. The hub's bot overwrites the whole command list of its own application, so the two must not share one.
-- **Proposed:** the address is a setting, first `ws://127.0.0.1:8790`. Port 8765 is the factory's web UI, which an SSH tunnel also opens on the PC.
+- **Proposed:** the address is a setting with no built-in value. The first one used will be `ws://127.0.0.1:8790`. Port 8765 is the factory's web UI, which an SSH tunnel also opens on the PC.
 - **Proposed:** the mod sends a token in its first message, and the bridge refuses a browser's `Origin`.
 
 ## Messages
@@ -22,7 +22,92 @@ Farming automation items (`farming.automation_items`): an item at 0 a day or les
 
 `runs_out_at` (food, ammo, each rune) is worked out in `mod/Core` from what combat used over up to 60 minutes (food eaten, ammo shot, and runes taken by spells and imbuements), and the time left is worked out from the quantity in the snapshot. Selling, upgrading, equipping or restocking is not counted as use and changes the time in proportion. It is null until there are 10 minutes of readings and some use, or when it is over 100 years off. The readings are forgotten when the character, the item or the spell changes or combat stops, and none are kept for 30 seconds after a character is opened. A wait of over 30 seconds between two snapshots, as when the PC sleeps, forgets them and starts those 30 seconds again. Alerts follow the same 30-second settling window, clearing running waits across a wait or clock set-back while keeping open alerts and whether an action was seen; closing or changing character resolves open alerts under the old name and resets `Alerts` for a fresh 30-second settle.
 
+### On the connection
+
+**Proposed.** Each message has an envelope `id` of `m-` and a number that grows for as long as the mod runs.
+
+| From | `type` | Holds | When |
+|---|---|---|---|
+| mod | `hello` | `session`, `sent_at`, `token` | Always first on a connection |
+| mod | `snapshot` | `session`, `sent_at`, `data`: the snapshot, or null when no character is open | The newest one after connecting, then each new one |
+| mod | `event` | `session`, `sent_at`, `data`: the alert | An alert keeps its `data.id` each time it is sent; the envelope gets a new `id` |
+| bridge | `request` | `method`, `params` | `status.get` is the only method. Its `params` are `{}`, and the mod ignores any it is given |
+| mod | `response` | `reply_to`, `ok`, `data` | For `status.get`, `ok` true and the whole newest snapshot, or null. For another method, `ok` false and `{ "error": "unknown_method" }` |
+
+Anything else the mod receives, broken JSON and unknown types included, is ignored, with a log line at most once a minute that does not repeat it. No message can change the game, the settings or the mod.
+
+## Settings file
+
+**Proposed.** `MelvorLink/settings.json` in the user's application data folder (on Windows `%APPDATA%`). It is outside the game's folder, so a mod folder can be shared without the token. The mod reads it once, when it loads, and never creates or changes it. It is UTF-8, or UTF-16 with a byte order mark, and at most 64 KB.
+
+```json
+{
+  "address": "ws://127.0.0.1:8790",
+  "token": "example-token-not-real",
+  "alerts": {
+    "settle_seconds": 30,
+    "gap_seconds": 30,
+    "supply_open_minutes": 30,
+    "supply_resolve_minutes": 45,
+    "supply_open_quantity": 10,
+    "supply_resolve_quantity": 15,
+    "rune_resolve_casts": 10,
+    "idle_seconds": 10,
+    "farming_seconds": 60,
+    "wine_open_hours": 12,
+    "wine_resolve_hours": 18,
+    "ranching_minutes": 5,
+    "bank_open_free": 5,
+    "bank_resolve_free": 8
+  }
+}
+```
+
+The numbers in the example are the defaults. All are whole numbers.
+
+| Key in `alerts` | Range |
+|---|---|
+| `settle_seconds` | 10 to 300 |
+| `gap_seconds` | 10 to 3600 |
+| `supply_open_minutes`, `supply_resolve_minutes` | 1 to 1440 |
+| `supply_open_quantity`, `supply_resolve_quantity`, `rune_resolve_casts` | 0 to 1000000 |
+| `idle_seconds` | 2 to 86400 |
+| `farming_seconds` | 0 to 86400 |
+| `wine_open_hours`, `wine_resolve_hours` | 1 to 8760 |
+| `ranching_minutes` | 0 to 1440 |
+| `bank_open_free`, `bank_resolve_free` | 0 to 1000 |
+
+- `address` is `wss://`, or `ws://` to this computer only (`localhost`, 127.0.0.0/8 or `[::1]`), because the token would otherwise cross the network in the clear. An address with a user name, password, query or fragment is refused. .NET's normal certificate checks apply.
+- The lower limit of 10 for `settle_seconds` and `gap_seconds` is there because snapshots come 5 seconds apart. It removes the value 0, which `Alerts` and `SupplyTimes` treat as "off".
+- A resolving limit must be greater than its opening one (supply minutes, supply quantity, wine hours, bank slots). If not, both get their defaults.
+- No file: one log line with the path, the default numbers and no connection. No address or no token: no connection, and a line saying which. There is no built-in address or token.
+- An unknown key is an error in the log that names it, and the rest still counts. A value of the wrong type or out of range is an error, and that value gets its default. Broken JSON, or a file that cannot be read, is an error, with the defaults and no connection.
+- No log line repeats a value from the file.
+
+## Connection
+
+**Proposed.**
+
+- One task owns all sends and one read is always pending. Nothing of it touches the game; its log lines wait for the next `Frame`.
+- After connecting: `hello`, the newest snapshot, the open alerts that are not already waiting, then what waits.
+- Only the newest snapshot waits. Alerts wait in order, at most 256, the oldest dropped first; a newer one with the same `dedupe_key` replaces a waiting one. An alert leaves only once its send has finished. At most 16 requests wait, and those of an old connection are forgotten.
+- Connecting and each send get 10 seconds. The keep-alive interval and timeout are both 15 seconds, so a silent bridge is noticed.
+- The first attempt has no pause. Before each later one the limit goes 2, 4, 8 and so on to 60 seconds, and the pause is random between half of it and all of it, never under 2 seconds. It goes back to 2 only after a connection has lasted 60 seconds.
+- A close with status 1008 means the bridge refused the token; the limit is then 60 seconds. The bridge should keep reading until that close has finished: a dropped TCP connection can lose it.
+- A received message over 64 KB closes the connection.
+- The mod does no closing handshake: it aborts the socket, and the bridge should treat that as normal.
+- The mod follows no redirect, uses no proxy for `ws://`, and sends the fixed `User-Agent` `melvor-link` and no `Origin`.
+- While it keeps failing for the same reason, it logs at most once every 10 minutes.
+
+Accepted limits:
+
+- There is no acknowledgement, so an alert sent just as the connection breaks can be lost. An open one is repeated after reconnecting; a death or a "resolved" is not.
+- The bridge can get the same `data.id` twice, or a "resolved" for an alert it never saw open.
+- While the bridge refuses the token, each attempt still sends what waits, so deaths and "resolved" alerts from that time are lost. Open ones are repeated.
+
 ## Read in the game's code (save version 0.11.9)
+
+- **.NET.** The game's DLL is built for .NET 10 and Godot 4.8, and uses `System.Net.Http` and `System.Net.WebSockets`, but not `System.Net.WebSockets.Client`, which the mod needs. That the game ships that file is assumed until the owner has seen it on the PC.
 
 - **Death stops combat.** `CombatActionComponent.PlayerDied` is raised, then the action stops. It can be raised on the game's background thread during offline progress. An idle alert always follows a death unless it is suppressed.
 - **The combat entity** always exists once `IsSaveLoaded` is true: the game registers it before it reads the save.
@@ -34,7 +119,7 @@ Farming automation items (`farming.automation_items`): an item at 0 a day or les
 - **Farming plots** use `QueuedTimer`; ranching uses `TickTimer`. Both have `TicksLeft`.
 - **A farming plot's state** is in `plot.State`, and the plot's own properties of the same names mean something narrower. `State.CanPlant` is true for every empty plot, but `plot.CanPlant` only once a crop is selected. `State.CanWater` is true for a growing or regrowing plot, watered or not, but `plot.CanWater` is false once it is watered. A plot giving its bonus can be neither planted, watered nor harvested, and its timer is the end of the bonus.
 - **Farming automations** (plant, water, harvest, compost) are paid for from the bank and the wallet each time, often in wine. When the cost cannot be paid (the quantity is below what one step costs, not only at 0), that step is skipped and the game logs `CantAffordAutomationEventLogEntry`. The crops already planted keep growing. With auto-harvest on, a plot that stays ready means that the harvest failed (for example because the bank is full or the wine has run out).
-- **Farming wine estimate.** `farming.Passive.GetWineUsageEstimate()` returns a `Dictionary<Item, double>` of each item and its estimated use a day, and `farming.Passive.Inventory.GetQuantity(item)` gives the bank quantity. A planted plot with its automations off still adds its item at 0 a day. The estimate leaves out a plot with nothing planted, so when wine runs out and automatic planting fails, the plots empty and the item drops out of the estimate. For each purchased plot with `AutoPlant`, `AutoHarvest`, `AutoWater` or `AutoCompost` on, `SelectedRecipe` and `PlantedRecipe` (either can be null) hold `Stats.AutomationItemCost.Values` (`Value.Item` and `Value.Quantity`), and `SelectedRecipe` stays set on an empty plot.
+- **Farming wine estimate.** `farming.Passive.GetWineUsageEstimate()` returns a `Dictionary<Item, double>` of each item and its estimated use a day, and `farming.Passive.Inventory.GetQuantity(item)` gives the bank quantity. A planted plot with its automations off still adds its item at 0 a day. A plot giving its bonus stays in the estimate, because only a plot with nothing planted is left out. The estimate leaves out a plot with nothing planted, so when wine runs out and automatic planting fails, the plots empty and the item drops out of the estimate. For each purchased plot with `AutoPlant`, `AutoHarvest`, `AutoWater` or `AutoCompost` on, `SelectedRecipe` and `PlantedRecipe` (either can be null) hold `Stats.AutomationItemCost.Values` (`Value.Item` and `Value.Quantity`), and `SelectedRecipe` stays set on an empty plot.
 - **Ranching** feeds from one shared `FoodConsumptionTimer`. `RequiresAttention` is true when an enclosure's maintenance or its animals' average happiness, hunger or satisfaction is at 75% or less, or when an animal wants to be petted.
 - **Offline progress** runs on a background thread, with no `Frame`. Events are raised there. The game's `EventLog` keeps its own entries afterwards.
 - **Opening a character:** `IsSaveLoaded` becomes true a little before offline progress starts, so a snapshot can be taken in between. The next one then holds hours of change a few seconds later. The same background run follows a wake from sleep.
@@ -45,11 +130,13 @@ Farming automation items (`farming.automation_items`): an item at 0 a day or les
 - `Frame` still comes when the window is minimised: snapshots stayed 5 seconds apart.
 - Changing from one activity to another left about a second with none active. An idle alert must wait longer than that.
 - In a magic fight of over 10 minutes, `runs_out_at` for two runes and food was within 3% of the combat footer's time, measured while use was still worked out from falls in quantity.
+- The food, idle, rune (too few to cast) and "Character closed" alerts opened and resolved as intended.
+- After a sleep of almost 6 minutes in a magic fight, `runs_out_at` was null on waking and came back 11 minutes later at a sensible value, with no false alert.
 - With use counted from combat's own events, both runes were within 1% of the footer and food within 5% after 12 minutes, and selling half of one rune halved that rune's time only.
 
 ## Only the running game can show
 
 - That new values match the screen.
-- `runs_out_at` for ammo, and `runs_out_at` after a wake from sleep (not yet checked).
-- Whether `GetWineUsageEstimate()` leaves out a plot giving its bonus.
+- `runs_out_at` for ammo (not yet checked).
+- Whether the game ships `System.Net.WebSockets.Client`, and whether an encrypted connection works inside it.
 - How long a snapshot takes on a large save.
