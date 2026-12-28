@@ -87,8 +87,8 @@ internal sealed class GameReader
         FarmingEntity farming, Dictionary<string, int> maxCosts, int emptyPlots, DateTimeOffset now)
     {
         var estimate = farming.Passive.GetWineUsageEstimate();
-        foreach (var (item, rate) in estimate)
-            if (rate > 0) _seenAutomation[item.Id] = item;
+        foreach (var (item, _) in estimate)
+            _seenAutomation[item.Id] = item;
 
         var readings = new List<AutomationReading>(_seenAutomation.Count);
         foreach ((string id, Item item) in _seenAutomation)

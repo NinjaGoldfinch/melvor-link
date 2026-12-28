@@ -114,7 +114,7 @@ public sealed class Alerts(string session, AlertSettings? settings = null)
         foreach (string name in AlertOrder)
         {
             if (!_open.Remove(name, out OpenAlert? open)) continue;
-            events.Add(ResolveEvent(name, open, character, at, EmptyFields(name, character)));
+            events.Add(ResolveEvent(name, open, character, at, EmptyFields(name, character), "Character closed"));
         }
     }
 
@@ -122,7 +122,7 @@ public sealed class Alerts(string session, AlertSettings? settings = null)
     {
         if (snapshot.Combat is not { } combat)
         {
-            ResolveIfOpen("food", snapshot.Character, snapshot.TakenAt, "Food is no longer low",
+            ResolveIfOpen("food", snapshot.Character, snapshot.TakenAt, "The fight ended",
                 SupplyFields(snapshot.Character, null, null, null), events);
             return;
         }
@@ -139,9 +139,16 @@ public sealed class Alerts(string session, AlertSettings? settings = null)
 
     void EvaluateAmmo(Snapshot snapshot, List<AlertEvent> events)
     {
-        if (snapshot.Combat?.Ammo is not { } ammo)
+        if (snapshot.Combat is not { } combat)
         {
-            ResolveIfOpen("ammo", snapshot.Character, snapshot.TakenAt, "Ammo is no longer low",
+            ResolveIfOpen("ammo", snapshot.Character, snapshot.TakenAt, "The fight ended",
+                SupplyFields(snapshot.Character, null, null, null), events);
+            return;
+        }
+
+        if (combat.Ammo is not { } ammo)
+        {
+            ResolveIfOpen("ammo", snapshot.Character, snapshot.TakenAt, "No ammo needed",
                 SupplyFields(snapshot.Character, null, null, null), events);
             return;
         }
@@ -192,10 +199,17 @@ public sealed class Alerts(string session, AlertSettings? settings = null)
 
     void EvaluateRunes(Snapshot snapshot, List<AlertEvent> events)
     {
-        if (snapshot.Combat?.Spell is not { } spell || spell.Runes.Count == 0)
+        if (snapshot.Combat is not { } combat)
         {
-            ResolveIfOpen("runes", snapshot.Character, snapshot.TakenAt, "Runes are no longer low",
-                RuneFields(snapshot.Character, snapshot.Combat?.Spell?.Id, null, null, null), events);
+            ResolveIfOpen("runes", snapshot.Character, snapshot.TakenAt, "The fight ended",
+                RuneFields(snapshot.Character, null, null, null, null), events);
+            return;
+        }
+
+        if (combat.Spell is not { } spell || spell.Runes.Count == 0)
+        {
+            ResolveIfOpen("runes", snapshot.Character, snapshot.TakenAt, "No spell selected",
+                RuneFields(snapshot.Character, combat.Spell?.Id, null, null, null), events);
             return;
         }
 
@@ -296,9 +310,9 @@ public sealed class Alerts(string session, AlertSettings? settings = null)
         if (_open.TryGetValue("wine", out OpenAlert? open) && IsWineResolved(items, at))
         {
             _open.Remove("wine");
-            Supply? shown = items.Count > 0 ? items[0] : null;
+            Supply? shown = items.FirstOrDefault(i => i.Id == open.ItemId);
             events.Add(ResolveEvent("wine", open, snapshot.Character, at,
-                SupplyFields(snapshot.Character, shown?.Id, shown?.Quantity, shown?.RunsOutAt)));
+                SupplyFields(snapshot.Character, shown?.Id ?? open.ItemId, shown?.Quantity, shown?.RunsOutAt)));
             return;
         }
 
@@ -409,8 +423,8 @@ public sealed class Alerts(string session, AlertSettings? settings = null)
     }
 
     AlertEvent ResolveEvent(
-        string name, OpenAlert open, string character, DateTimeOffset at, Dictionary<string, object?> fields) =>
-        NewEvent(name, open.Kind, open.Severity, "resolved", DedupeKey(character, name), ResolvedTitle(name), fields, at);
+        string name, OpenAlert open, string character, DateTimeOffset at, Dictionary<string, object?> fields, string? title = null) =>
+        NewEvent(name, open.Kind, open.Severity, "resolved", DedupeKey(character, name), title ?? ResolvedTitle(name), fields, at);
 
     AlertEvent NewEvent(
         string name, string kind, string severity, string? state, string? dedupeKey,

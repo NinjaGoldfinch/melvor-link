@@ -102,10 +102,11 @@ public class AlertsTests
         Assert.Equal("error", noFood.Severity);
         Assert.Equal("open", noFood.State);
 
-        // Combat ends -> resolves.
+        // Combat ends -> resolves with fight-ended title, not recovery title.
         AlertEvent resolved = Assert.Single(alerts.Update(Snap(t.AddSeconds(5), combat: null)));
         Assert.Equal("resolved", resolved.State);
         Assert.Equal("error", resolved.Severity);
+        Assert.Equal("The fight ended", resolved.Title);
     }
 
     [Fact]
@@ -123,9 +124,16 @@ public class AlertsTests
         Assert.Equal("open", error.State);
         Assert.Equal(warn.DedupeKey, error.DedupeKey);
 
-        AlertEvent resolved = Assert.Single(alerts.Update(Snap(t.AddSeconds(10), combat: Combat(ammo: null))));
-        Assert.Equal("resolved", resolved.State);
-        Assert.Equal("error", resolved.Severity);
+        AlertEvent noAmmoNeeded = Assert.Single(alerts.Update(Snap(t.AddSeconds(10), combat: Combat(ammo: null))));
+        Assert.Equal("resolved", noAmmoNeeded.State);
+        Assert.Equal("error", noAmmoNeeded.Severity);
+        Assert.Equal("No ammo needed", noAmmoNeeded.Title);
+
+        // Combat ending also resolves an open ammo alert with "The fight ended".
+        Assert.Single(alerts.Update(Snap(t.AddSeconds(15), combat: Combat(ammo: new Supply("arrows", 5)))));
+        AlertEvent fightEnded = Assert.Single(alerts.Update(Snap(t.AddSeconds(20), combat: null)));
+        Assert.Equal("resolved", fightEnded.State);
+        Assert.Equal("The fight ended", fightEnded.Title);
     }
 
     [Fact]
@@ -158,10 +166,19 @@ public class AlertsTests
         AlertEvent resolved = Assert.Single(alerts.Update(Snap(t.AddSeconds(10), combat: Combat(spell: spellOk))));
         Assert.Equal("resolved", resolved.State);
         Assert.Equal("error", resolved.Severity);
+        Assert.Equal("Runes are no longer low", resolved.Title);
 
         // No spell also resolves an open rune alert.
         Assert.Single(alerts.Update(Snap(t.AddSeconds(15), combat: Combat(spell: spellErr))));
-        Assert.Equal("resolved", Assert.Single(alerts.Update(Snap(t.AddSeconds(20), combat: Combat(spell: null)))).State);
+        AlertEvent noSpell = Assert.Single(alerts.Update(Snap(t.AddSeconds(20), combat: Combat(spell: null))));
+        Assert.Equal("resolved", noSpell.State);
+        Assert.Equal("No spell selected", noSpell.Title);
+
+        // Combat ending resolves an open rune alert as "The fight ended".
+        Assert.Single(alerts.Update(Snap(t.AddSeconds(25), combat: Combat(spell: spellErr))));
+        AlertEvent fightEnded = Assert.Single(alerts.Update(Snap(t.AddSeconds(30), combat: null)));
+        Assert.Equal("resolved", fightEnded.State);
+        Assert.Equal("The fight ended", fightEnded.Title);
     }
 
     [Fact]
@@ -306,6 +323,28 @@ public class AlertsTests
     }
 
     [Fact]
+    public void WineResolveNamesTheItemThatOpenedTheAlert()
+    {
+        Alerts alerts = SettledAlerts();
+        DateTimeOffset t = Noon.AddSeconds(35);
+
+        AlertEvent opened = Assert.Single(alerts.Update(Snap(t, farming: new FarmingInfo(0, 2, 0, 0, null, [
+            new Supply("wine_a", 500, t.AddHours(24)),
+            new Supply("wine_b", 10, t.AddHours(10)),
+        ]))));
+        Assert.Equal("wine_b", opened.Fields["item_id"]);
+
+        AlertEvent resolved = Assert.Single(alerts.Update(Snap(t.AddSeconds(5), farming: new FarmingInfo(0, 2, 0, 0, null, [
+            new Supply("wine_a", 500, t.AddHours(24)),
+            new Supply("wine_b", 200, t.AddHours(30)),
+        ]))));
+        Assert.Equal("resolved", resolved.State);
+        Assert.Equal("wine_b", resolved.Fields["item_id"]);
+        Assert.Equal(200, resolved.Fields["quantity"]);
+        Assert.Equal("Farming automation items are no longer low", resolved.Title);
+    }
+
+    [Fact]
     public void ValuesMovingBackAndForthAcrossLimitsSendOneAlert()
     {
         Alerts alerts = SettledAlerts();
@@ -339,6 +378,18 @@ public class AlertsTests
         Assert.Empty(alerts.Update(Snap(t4.AddSeconds(5), bank: new BankInfo(192, 200))));
         Assert.Empty(alerts.Update(Snap(t4.AddSeconds(10), bank: new BankInfo(195, 200))));
         Assert.Equal("resolved", Assert.Single(alerts.Update(Snap(t4.AddSeconds(15), bank: new BankInfo(191, 200)))).State);
+
+        // Runes moving across 30m and 45m: 30, 40, 25, 45, then 46 minutes.
+        DateTimeOffset t5 = t4.AddSeconds(20);
+        SpellInfo RunesAt(DateTimeOffset at, int airMinutes) => new("bolt", [
+            new RuneSupply("air", 4, 500, at.AddMinutes(airMinutes)),
+            new RuneSupply("mind", 1, 500, at.AddMinutes(80)),
+        ]);
+        Assert.Single(alerts.Update(Snap(t5, combat: Combat(spell: RunesAt(t5, 30)))));
+        Assert.Empty(alerts.Update(Snap(t5.AddSeconds(5), combat: Combat(spell: RunesAt(t5.AddSeconds(5), 40)))));
+        Assert.Empty(alerts.Update(Snap(t5.AddSeconds(10), combat: Combat(spell: RunesAt(t5.AddSeconds(10), 25)))));
+        Assert.Empty(alerts.Update(Snap(t5.AddSeconds(15), combat: Combat(spell: RunesAt(t5.AddSeconds(15), 45)))));
+        Assert.Equal("resolved", Assert.Single(alerts.Update(Snap(t5.AddSeconds(20), combat: Combat(spell: RunesAt(t5.AddSeconds(20), 46))))).State);
     }
 
     [Fact]
@@ -480,14 +531,22 @@ public class AlertsTests
         DateTimeOffset t = Noon.AddSeconds(35);
 
         Assert.Single(alerts.Update(Snap(t, character: "Alice", bank: new BankInfo(100, 100))));
+        // Open idle too so we verify its closed title is not "Action started".
+        Assert.Empty(alerts.Update(Snap(t.AddSeconds(5), character: "Alice", bank: new BankInfo(100, 100)) with { Action = null }));
+        Assert.Equal("activity.idle", Assert.Single(alerts.Update(Snap(t.AddSeconds(15), character: "Alice", bank: new BankInfo(100, 100)) with { Action = null })).Kind);
 
         // Same character reopened 8 seconds after last snapshot (via Closed):
-        IReadOnlyList<AlertEvent> closed = alerts.Closed(t.AddSeconds(3));
-        Assert.Equal("resolved", Assert.Single(closed).State);
-        Assert.Equal("melvor-idle-2:Alice:bank", closed[0].DedupeKey);
+        IReadOnlyList<AlertEvent> closed = alerts.Closed(t.AddSeconds(18));
+        Assert.Equal(2, closed.Count);
+        Assert.All(closed, e =>
+        {
+            Assert.Equal("resolved", e.State);
+            Assert.Equal("Character closed", e.Title);
+        });
+        Assert.Equal(["melvor-idle-2:Alice:idle", "melvor-idle-2:Alice:bank"], closed.Select(e => e.DedupeKey));
 
-        // Reopened at t + 8s (only 8s after last snapshot!): must settle for 30s and _actionSeen is false.
-        DateTimeOffset reopen = t.AddSeconds(8);
+        // Reopened at t + 23s (only 8s after last snapshot!): must settle for 30s and _actionSeen is false.
+        DateTimeOffset reopen = t.AddSeconds(23);
         Assert.Empty(alerts.Update(Snap(reopen, character: "Alice", bank: new BankInfo(100, 100)) with { Action = null }));
         Assert.Empty(alerts.Update(Snap(reopen.AddSeconds(25), character: "Alice", bank: new BankInfo(100, 100)) with { Action = null }));
         // At reopen + 30s: settled, bank opens, idle does NOT open because actionSeen was cleared.
@@ -499,6 +558,7 @@ public class AlertsTests
         AlertEvent aliceResolved = Assert.Single(alerts.Update(Snap(switchAt, character: "Bob", bank: new BankInfo(100, 100))));
         Assert.Equal("resolved", aliceResolved.State);
         Assert.Equal("melvor-idle-2:Alice:bank", aliceResolved.DedupeKey);
+        Assert.Equal("Character closed", aliceResolved.Title);
 
         Assert.Empty(alerts.Update(Snap(switchAt.AddSeconds(25), character: "Bob", bank: new BankInfo(100, 100))));
         AlertEvent bobBank = Assert.Single(alerts.Update(Snap(switchAt.AddSeconds(30), character: "Bob", bank: new BankInfo(100, 100))));
@@ -519,20 +579,33 @@ public class AlertsTests
             new SpellInfo("bolt", [new RuneSupply("air", 4, 100, null)]));
         Assert.Empty(alerts.Update(Snap(t, combat: combat, farming: null, ranching: null, bank: null)));
 
-        // Trigger every alert type and check none is critical and none has needs_action.
+        // Trigger every alert type (stepping <= 30s so settling does not restart) and check all kinds, severities, keys, and constraints.
         var all = new List<AlertEvent>();
-        all.AddRange(alerts.Update(Snap(t.AddSeconds(5),
-            combat: new CombatInfo(10, 100, null, new Supply("a", 0), new SpellInfo("s", [new RuneSupply("r", 4, 0)])),
-            farming: new FarmingInfo(1, 0, 0, 0, null, [new Supply("w", 0, null)]),
-            ranching: new RanchingInfo(1, true, null),
-            bank: new BankInfo(10, 10)) with
-        { Action = null }));
-        all.AddRange(alerts.Update(Snap(t.AddSeconds(15), bank: new BankInfo(10, 10)) with { Action = null }));
-        all.AddRange(alerts.Update(Snap(t.AddSeconds(65), farming: new FarmingInfo(1, 0, 0, 0, null)) with { Action = null }));
-        all.AddRange(alerts.Update(Snap(t.AddSeconds(305), ranching: new RanchingInfo(1, true, null)) with { Action = null }));
+        for (int s = 5; s <= 305; s += 10)
+        {
+            all.AddRange(alerts.Update(Snap(t.AddSeconds(s),
+                combat: new CombatInfo(10, 100, null, new Supply("a", 0), new SpellInfo("s", [new RuneSupply("r", 4, 0)])),
+                farming: new FarmingInfo(1, 0, 0, 0, null, [new Supply("w", 0, null)]),
+                ranching: new RanchingInfo(1, true, null),
+                bank: new BankInfo(10, 10)) with
+            { Action = null }));
+        }
         all.AddRange(alerts.Died(new Death(t.AddSeconds(306), "Hero")));
 
-        Assert.NotEmpty(all);
+        var expected = new (string Kind, string Severity, string? DedupeKey)[]
+        {
+            ("combat.food_low", "error", "melvor-idle-2:Hero:food"),
+            ("combat.ammo_low", "error", "melvor-idle-2:Hero:ammo"),
+            ("combat.runes_low", "error", "melvor-idle-2:Hero:runes"),
+            ("farming.wine_low", "warn", "melvor-idle-2:Hero:wine"),
+            ("bank.full", "warn", "melvor-idle-2:Hero:bank"),
+            ("activity.idle", "warn", "melvor-idle-2:Hero:idle"),
+            ("farming.ready", "info", "melvor-idle-2:Hero:farming"),
+            ("ranching.attention", "info", "melvor-idle-2:Hero:ranching"),
+            ("combat.death", "error", null),
+        };
+        Assert.Equal(expected, all.Select(e => (e.Kind, e.Severity, e.DedupeKey)).ToArray());
+
         foreach (AlertEvent ev in all)
         {
             Assert.NotEqual("critical", ev.Severity);
