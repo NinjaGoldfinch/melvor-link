@@ -20,6 +20,10 @@ public sealed class MelvorLinkMod : IMod
     Game? _game;
     CombatEntity? _combat;
     long _next;
+    SupplyTimes _times = NewTimes();
+
+    // The save can be reported as loaded just before offline progress is applied.
+    static SupplyTimes NewTimes() => new(TimeSpan.FromSeconds(30));
 
     public void OnLoad(ModContext ctx)
     {
@@ -37,7 +41,7 @@ public sealed class MelvorLinkMod : IMod
         {
             Game? game = GameAccess.CurrentGame is { IsSaveLoaded: true } open ? open : null;
             if (!ReferenceEquals(game, _game)) Rebind(game);
-            if (game != null) _ctx.Log("snapshot " + JsonSerializer.Serialize(GameReader.Read(game), Wire.Options));
+            if (game != null) _ctx.Log("snapshot " + JsonSerializer.Serialize(_times.Update(GameReader.Read(game)), Wire.Options));
         }
         catch (Exception e) { _ctx.Log("The game could not be read: " + e); }
     }
@@ -56,6 +60,7 @@ public sealed class MelvorLinkMod : IMod
             _combat.Equipment.AmmoConsumed -= OnAmmo;
         }
         _game = game;
+        _times = NewTimes();
         _combat = game == null ? null : GameReader.Entity<CombatEntity>(game, "MelvorBase:Combat");
         if (game != null)
         {

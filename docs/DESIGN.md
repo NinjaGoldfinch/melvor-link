@@ -14,13 +14,15 @@ Statuses: **Agreed** (the owner said so), **Proposed** (recommended, not confirm
 
 `contract/examples` is the reference. One envelope: `v`, `type`, `id`. The `data` of an `event` is a `ninja-contract` v1 event. Send `state: "resolved"` with the same `dedupe_key` when a problem ends.
 
+`runs_out_at` (food, ammo, each rune) is worked out in `mod/Core` from the falls in quantity over up to 60 minutes of snapshots. It is null until there are 10 minutes of readings and some use, or when it is over 100 years off. The readings are forgotten when the character, the item or the spell changes or combat stops, and none are kept for 30 seconds after a character is opened. A wait of over 30 seconds between two snapshots, as when the PC sleeps, forgets them and starts those 30 seconds again.
+
 ## Read in the game's code (save version 0.11.9)
 
 - **Death stops combat.** `CombatActionComponent.PlayerDied` is raised, then the action stops. An idle alert always follows a death unless it is suppressed.
 - **Between enemies** combat stays started: the spawn timer runs inside the action. `Action.IsStarted` is false only when the fight has ended.
 - **Ammo** is needed when `CurrentWeapon.Weapon.RequiredAmmoType` is not null. The game takes an empty stack off. With none equipped the player cannot attack, but the fight goes on.
 - **Food** is eaten from the bank. Eating is automatic for everyone: it happens when a hit leaves health at or below 25% of the maximum, before modifiers (`Stats.AutoEatThreshold`). It does nothing when no food is selected or none is left. A hit larger than the health left kills before any food is eaten. So running out of food is the danger, not low health by itself.
-- **Runes** are needed when `MagicSpells.CanUseSpells` is true, which follows the attack style. They are taken from the bank. `SelectedSpell.RuneStats.RuneCosts` is the cost after modifiers, never below 1. A cast can use none (`RunePreservationChance`). Without enough of every rune, or with no spell selected, the player cannot attack, but the fight goes on. A selected imbuement uses runes of its own, which are not in that list.
+- **Runes** are needed when `MagicSpells.CanUseSpells` is true, which follows the attack style. They are taken from the bank; `MagicSpells.Inventory` gives how many there are. `SelectedSpell.RuneStats.RuneCosts` is the cost after modifiers, never below 1. A cast can use none (`RunePreservationChance`). Without enough of every rune, or with no spell selected, the player cannot attack, but the fight goes on. A selected imbuement uses runes of its own, which are not in that list.
 - **Farming plots** use `QueuedTimer`; ranching uses `TickTimer`. Both have `TicksLeft`.
 - **A farming plot's state** is in `plot.State`, and the plot's own properties of the same names mean something narrower. `State.CanPlant` is true for every empty plot, but `plot.CanPlant` only once a crop is selected. `State.CanWater` is true for a growing or regrowing plot, watered or not, but `plot.CanWater` is false once it is watered. A plot giving its bonus can be neither planted, watered nor harvested, and its timer is the end of the bonus.
 - **Farming automations** (plant, water, harvest, compost) are paid for from the bank and the wallet each time, often in wine. When the cost cannot be paid, that step is skipped and the game logs `CantAffordAutomationEventLogEntry`. The crops already planted keep growing.
@@ -37,4 +39,5 @@ Statuses: **Agreed** (the owner said so), **Proposed** (recommended, not confirm
 ## Only the running game can show
 
 - That new values match the screen.
+- How `runs_out_at` compares with the combat footer's own "until depleted" time.
 - How long a snapshot takes on a large save.

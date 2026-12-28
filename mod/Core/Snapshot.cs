@@ -8,10 +8,17 @@ public sealed record Snapshot(
     CombatInfo? Combat, FarmingInfo? Farming, RanchingInfo? Ranching, BankInfo? Bank);
 
 public sealed record ActionInfo(string SkillId, string Target);
-public sealed record Supply(string Id, int Quantity);
 
-/// <summary>Ammo is null when the weapon needs none, and has a quantity of 0 when it needs some and none is equipped.</summary>
-public sealed record CombatInfo(double Hp, double MaxHp, Supply? Food, Supply? Ammo);
+/// <summary>RunsOutAt is when it runs out at the recent rate of use, or null when that is not known.</summary>
+public sealed record Supply(string Id, int Quantity, DateTimeOffset? RunsOutAt = null);
+public sealed record RuneSupply(string Id, int PerCast, int Quantity, DateTimeOffset? RunsOutAt = null);
+public sealed record SpellInfo(string Id, IReadOnlyList<RuneSupply> Runes);
+
+/// <summary>
+/// Ammo is null when the weapon needs none, and has a quantity of 0 when it needs some and none is equipped.
+/// Spell is null when no spell can be used or none is selected.
+/// </summary>
+public sealed record CombatInfo(double Hp, double MaxHp, Supply? Food, Supply? Ammo, SpellInfo? Spell);
 
 public sealed record FarmingInfo(int Ready, int Growing, int GivingBonus, int Empty, DateTimeOffset? NextReadyAt);
 public sealed record RanchingInfo(int Animals, bool NeedsAttention, DateTimeOffset? NextFeedingAt);
