@@ -28,7 +28,7 @@ jobs:
           dotnet --version || { echo "::error::the .NET 10 SDK is missing on this runner"; exit 1; }
           test -r /opt/melvor-refs/data_GamesByMalcs.Melvor2_windows_x86_64/GamesByMalcs.Melvor2.dll \
             || { echo "::error::/opt/melvor-refs is missing on this runner"; exit 1; }
-      - uses: taiki-e/install-action@682ce6c3c696a4cd5168a05f98e51aa02b877941 # v2.89.1
+      - uses: taiki-e/install-action@f3a5dec8ce3745cc672898b7480dc5425573cb87 # v2.91.8
         with:
           tool: just
       - run: just setup
