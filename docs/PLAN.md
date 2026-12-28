@@ -41,7 +41,7 @@ The mod decides when something needs the owner, and writes each alert to its log
 **Rules**
 
 - [ ] A death stops the action. No idle alert follows until another action has started and stopped.
-- [ ] Nothing opens in the first 30 seconds after a character is opened, because offline progress may not have been applied. A death during offline progress is still reported.
+- [ ] Nothing opens in the first 30 seconds after a character is opened, or after a wait of over 30 seconds between two snapshots, as when the PC sleeps: offline progress may not have been applied. A death during offline progress is still reported.
 - [ ] When another character is opened or none is, the open alerts are resolved.
 - [ ] An unknown `runs_out_at` alone never opens an alert.
 - [ ] A value that moves back and forth across a limit does not send more than one alert.
@@ -57,7 +57,6 @@ The mod decides when something needs the owner, and writes each alert to its log
 
 **Also**
 
-- [ ] A test in `SupplyTimesTests.cs` with food and ammo used at different rates, so that a mix-up between the two would fail.
 - [ ] `contract/examples` has a food alert that opens and resolves, and a death.
 - [ ] docs/DESIGN.md gains the facts above.
 
