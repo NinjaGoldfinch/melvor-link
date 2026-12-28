@@ -13,7 +13,7 @@ public sealed record Supply(string Id, int Quantity);
 /// <summary>Ammo is null when the weapon needs none, and has a quantity of 0 when it needs some and none is equipped.</summary>
 public sealed record CombatInfo(double Hp, double MaxHp, Supply? Food, Supply? Ammo);
 
-public sealed record FarmingInfo(int Ready, int Growing, int Empty, DateTimeOffset? NextReadyAt);
+public sealed record FarmingInfo(int Ready, int Growing, int GivingBonus, int Empty, DateTimeOffset? NextReadyAt);
 public sealed record RanchingInfo(int Animals, bool NeedsAttention, DateTimeOffset? NextFeedingAt);
 public sealed record BankInfo(int Used, int Max);
 
