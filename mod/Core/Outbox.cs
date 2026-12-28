@@ -1,5 +1,3 @@
-using System.Threading.Channels;
-
 namespace MelvorLink.Core;
 
 /// <summary>
@@ -20,15 +18,12 @@ public sealed class Outbox
 
     readonly Lock _lock = new();
 
-    // A writer never runs the reader's continuation, so the game's thread only leaves a note.
-    readonly Channel<bool> _signal = Channel.CreateBounded<bool>(
-        new BoundedChannelOptions(1) { FullMode = BoundedChannelFullMode.DropWrite, AllowSynchronousContinuations = false });
-
     readonly List<(AlertEvent Alert, long Order)> _alerts = [];
     readonly Dictionary<string, (AlertEvent Alert, long Order)> _open = new(StringComparer.Ordinal);
     readonly Queue<AlertEvent> _repeat = new();
     readonly Queue<Request> _requests = new();
 
+    TaskCompletionSource _handedOver = NewSignal();
     Snapshot? _snapshot;
     bool _snapshotWaits;
     bool _snapshotFirst;
@@ -43,8 +38,8 @@ public sealed class Outbox
             _snapshot = snapshot;
             if (!_snapshotWaits) _snapshotOrder = ++_order;
             _snapshotWaits = true;
+            _handedOver.TrySetResult();
         }
-        _signal.Writer.TryWrite(true);
     }
 
     /// <summary>True when the store has just started to drop its oldest alerts.</summary>
@@ -67,8 +62,8 @@ public sealed class Outbox
                 startedToDrop = !_full;
                 _full = true;
             }
+            _handedOver.TrySetResult();
         }
-        _signal.Writer.TryWrite(true);
         return startedToDrop;
     }
 
@@ -79,8 +74,8 @@ public sealed class Outbox
         {
             if (_requests.Count >= MaxRequests) return false;
             _requests.Enqueue(request);
+            _handedOver.TrySetResult();
         }
-        _signal.Writer.TryWrite(true);
         return true;
     }
 
@@ -142,6 +137,19 @@ public sealed class Outbox
         }
     }
 
-    /// <summary>Completes when something has been handed over since the last time it completed.</summary>
-    public Task Work() => _signal.Reader.ReadAsync().AsTask();
+    /// <summary>
+    /// A task that is complete as soon as something is handed over. Take it before <see cref="Next"/>: what
+    /// comes after that look then ends the wait.
+    /// </summary>
+    public Task Work()
+    {
+        lock (_lock)
+        {
+            if (_handedOver.Task.IsCompleted) _handedOver = NewSignal();
+            return _handedOver.Task;
+        }
+    }
+
+    // The continuation never runs on the caller's thread, which is the game's.
+    static TaskCompletionSource NewSignal() => new(TaskCreationOptions.RunContinuationsAsynchronously);
 }

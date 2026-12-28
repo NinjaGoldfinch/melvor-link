@@ -24,11 +24,16 @@ public sealed class BridgeConnection(
     readonly LogLimit _ignored = new(time, TimeSpan.FromMinutes(1));
 
     long _number;
-    Task? _work;
     bool _saidConnected;
 
     /// <summary>How an attempt ended. Connected is zero when it never connected.</summary>
     sealed record Ending(string Reason, bool Refused = false, bool WasConnected = false, TimeSpan Connected = default);
+
+    /// <summary>
+    /// Called on the connection's task when it has found nothing to send, before it waits. A test hands
+    /// something over here, where a wake-up could be lost.
+    /// </summary>
+    public Action? FoundNothing { get; set; }
 
     public void SnapshotTaken(Snapshot? snapshot) => _outbox.SnapshotTaken(snapshot);
 
@@ -111,10 +116,12 @@ public sealed class BridgeConnection(
                         lasted = true;
                         Lasted(heldBack);
                     }
+                    // Taken before looking: what is handed over after the look then ends the wait.
+                    Task work = _outbox.Work();
                     item = read.IsCompleted ? null : _outbox.Next();
                     if (item != null || read.IsCompleted) break;
-                    if (_work is null or { IsCompleted: true }) _work = _outbox.Work();
-                    await (lasted ? Task.WhenAny(_work, read) : Task.WhenAny(_work, read, mark));
+                    FoundNothing?.Invoke();
+                    await (lasted ? Task.WhenAny(work, read) : Task.WhenAny(work, read, mark));
                 }
                 if (item == null)
                 {

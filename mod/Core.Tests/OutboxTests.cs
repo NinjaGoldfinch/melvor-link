@@ -70,6 +70,18 @@ public class OutboxTests
     }
 
     [Fact]
+    public void AnOpenAlertReplacedAfterBeginIsNotRepeated()
+    {
+        var outbox = new Outbox();
+        outbox.AlertRaised(Alert("food", "food"));
+        Drain(outbox);
+        outbox.Begin();
+        outbox.AlertRaised(Alert("food-worse", "food"));
+
+        Assert.Equal(["closed", "food-worse"], Drain(outbox));
+    }
+
+    [Fact]
     public void StopsAt256AndSaysSoOnceUntilThereIsRoom()
     {
         var outbox = new Outbox();

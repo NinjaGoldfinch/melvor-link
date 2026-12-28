@@ -167,17 +167,24 @@ public static class SettingsFile
             return settings;
         }
 
+        // Applied at the end: a key given twice counts as its last value, a wrong one as the default.
+        var given = new Dictionary<Number, int>();
+
         foreach (JsonProperty property in alerts.EnumerateObject())
         {
             if (Numbers.FirstOrDefault(n => n.Key == property.Name) is not { } number)
                 log.Add($"Settings error: unknown key alerts.{Shown(property.Name)}.");
             else if (property.Value.ValueKind == JsonValueKind.Number
                 && property.Value.TryGetInt32(out int value) && value >= number.Min && value <= number.Max)
-                settings = number.Set(settings, value);
+                given[number] = value;
             else
+            {
+                given.Remove(number);
                 log.Add($"Settings error: alerts.{number.Key} must be a whole number from {number.Min} to {number.Max}. "
                     + "The default is used.");
+            }
         }
+        foreach ((Number number, int value) in given) settings = number.Set(settings, value);
         return Consistent(settings, log);
     }
 

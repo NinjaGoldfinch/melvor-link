@@ -282,6 +282,45 @@ public class BridgeConnectionTests
     }
 
     [Fact(Timeout = Guard)]
+    public async Task WhatIsHandedOverJustBeforeTheWaitIsSent()
+    {
+        var bridge = new Harness();
+        bool handed = false;
+        bridge.Connection.FoundNothing = () =>
+        {
+            if (handed) return;
+            handed = true;
+            bridge.Connection.AlertRaised(Alert("late", null, null));
+        };
+        bridge.Start();
+        FakeSocket socket = await bridge.Connected();
+
+        Assert.Equal("late", DataId(await socket.Sent()));
+    }
+
+    [Fact(Timeout = Guard)]
+    public async Task TheOldReadHasEndedBeforeTheNextAttempt()
+    {
+        var bridge = new Harness();
+        var steps = new Steps();
+        steps.Run(() => _ = bridge.Connection.RunAsync());
+        FakeSocket socket = await bridge.Socket();
+        socket.HoldReads = true;
+        socket.Connected.SetResult(true);
+        await steps.Until(() => socket.HasSend);
+        await socket.Reading();
+        (await socket.Sending()).Done.SetException(new IOException());
+        await steps.Until(() => bridge.Time.Running(TimeSpan.FromSeconds(1)));
+        bridge.Time.Advance(TimeSpan.FromSeconds(1));
+        await steps.Until(() => socket.Disposed);
+
+        Assert.False(bridge.Pausing);
+
+        await socket.FailRead(new ObjectDisposedException("socket"));
+        await steps.Until(() => bridge.Pausing);
+    }
+
+    [Fact(Timeout = Guard)]
     public async Task IgnoresNonsenseWithOneLineAMinute()
     {
         var bridge = new Harness();
@@ -427,7 +466,10 @@ public class BridgeConnectionTests
         await socket.FailRead(new InvalidOperationException(secretText));
         await bridge.Paused();
 
-        Assert.DoesNotContain(bridge.Lines, line =>
-            line.Contains(Harness.Secret) || line.Contains("bridge.example") || line.Contains("8790"));
+        // Not Assert.DoesNotContain: its failure would print the token.
+        Assert.False(
+            bridge.Lines.Any(line =>
+                line.Contains(Harness.Secret) || line.Contains("bridge.example") || line.Contains("8790")),
+            "a log line holds the token or the address");
     }
 }

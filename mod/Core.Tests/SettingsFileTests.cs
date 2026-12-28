@@ -156,6 +156,17 @@ public sealed class SettingsFileTests : IDisposable
     }
 
     [Theory]
+    [InlineData("\"x\"")]
+    [InlineData("1")]
+    public void AKeyGivenTwiceWithAWrongSecondValueGetsItsDefault(string second)
+    {
+        LoadedSettings loaded = Parse(With($$"""{ "idle_seconds": 20, "idle_seconds": {{second}} }"""));
+
+        Assert.Equal(new AlertSettings(), loaded.Alerts);
+        Assert.Contains("alerts.idle_seconds must be", Assert.Single(loaded.Log));
+    }
+
+    [Theory]
     [InlineData("supply_open_minutes", 50, "supply_resolve_minutes", 49)]
     [InlineData("supply_open_quantity", 20, "supply_resolve_quantity", 20)]
     [InlineData("wine_open_hours", 30, "wine_resolve_hours", 24)]
@@ -214,6 +225,22 @@ public sealed class SettingsFileTests : IDisposable
         byte[] bytes = Encoding.UTF8.GetBytes(With("{}").Replace(Secret, "?"));
         bytes[Array.IndexOf(bytes, (byte)'?')] = 0xFF;
         if (mark) bytes = [0xEF, 0xBB, 0xBF, .. bytes];
+
+        LoadedSettings loaded = SettingsFile.Parse(bytes);
+
+        AssertUnused(loaded);
+        Assert.Single(loaded.Log);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ALoneSurrogateInUtf16IsRefusedAndNotReplaced(bool bigEndian)
+    {
+        var encoding = new UnicodeEncoding(bigEndian, byteOrderMark: true);
+        string[] around = With("{}").Split(Secret);
+        byte[] surrogate = bigEndian ? [0xD8, 0x00] : [0x00, 0xD8];
+        byte[] bytes = [.. encoding.GetPreamble(), .. encoding.GetBytes(around[0]), .. surrogate, .. encoding.GetBytes(around[1])];
 
         LoadedSettings loaded = SettingsFile.Parse(bytes);
 

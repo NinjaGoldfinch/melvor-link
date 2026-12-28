@@ -58,6 +58,11 @@ sealed class ManualTime : TimeProvider
         }
     }
 
+    public bool Running(TimeSpan length)
+    {
+        lock (_lock) return _timers.Any(t => t.Length == length);
+    }
+
     public void Advance(TimeSpan by)
     {
         List<Timer> due;
@@ -116,6 +121,31 @@ static class Make
     public static TaskCompletionSource<T> Source<T>() => new(TaskCreationOptions.RunContinuationsAsynchronously);
 }
 
+/// <summary>
+/// Holds back what the code under test would continue with, until the test runs it one step at a time. When a
+/// step returns, everything it could do without waiting has been done.
+/// </summary>
+sealed class Steps : SynchronizationContext
+{
+    readonly Channel<Action> _waiting = Channel.CreateUnbounded<Action>();
+
+    public override void Post(SendOrPostCallback callback, object? state) =>
+        _waiting.Writer.TryWrite(() => callback(state));
+
+    public void Run(Action step)
+    {
+        SynchronizationContext? before = Current;
+        SetSynchronizationContext(this);
+        try { step(); }
+        finally { SetSynchronizationContext(before); }
+    }
+
+    public async Task Until(Func<bool> done)
+    {
+        while (!done()) Run(await _waiting.Reader.ReadAsync());
+    }
+}
+
 sealed record Send(byte[] Bytes, TaskCompletionSource<bool> Done)
 {
     public JsonElement Json
@@ -141,6 +171,9 @@ sealed class FakeSocket : ISocket
     public TaskCompletionSource<bool> Connecting { get; } = Make.Source<bool>();
     public TaskCompletionSource<bool> Connected { get; } = Make.Source<bool>();
     public bool Disposed { get; private set; }
+    /// <summary>Dispose then leaves reads pending, for the test to end.</summary>
+    public bool HoldReads { get; set; }
+    public bool HasSend => _sends.Reader.TryPeek(out _);
     public int HttpStatus { get; set; }
 
     public Task ConnectAsync(CancellationToken limit)
@@ -161,7 +194,7 @@ sealed class FakeSocket : ISocket
     public Task<Received> ReceiveAsync(Memory<byte> buffer)
     {
         var read = new Read(buffer, Make.Source<Received>());
-        Pending(read.Done);
+        if (!HoldReads) Pending(read.Done);
         _reads.Writer.TryWrite(read);
         return read.Done.Task;
     }
@@ -262,6 +295,9 @@ sealed class Harness
     }
 
     public void Start() => _ = Task.Run(Connection.RunAsync);
+
+    /// <summary>Whether a pause has been asked for that no test has taken.</summary>
+    public bool Pausing => _pauses.Reader.TryPeek(out _);
 
     public async Task<FakeSocket> Socket()
     {
