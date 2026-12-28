@@ -17,7 +17,12 @@
         ]
       }
     },
-    "farming": { "ready": 2, "growing": 4, "giving_bonus": 1, "empty": 0, "next_ready_at": "2026-12-29T07:10:00+13:00" },
+    "farming": {
+      "ready": 2, "growing": 4, "giving_bonus": 1, "empty": 0, "next_ready_at": "2026-12-29T07:10:00+13:00",
+      "automation_items": [
+        { "id": "MelvorBase:ExampleWine", "quantity": 120, "runs_out_at": "2026-12-30T06:30:01+13:00" }
+      ]
+    },
     "ranching": { "animals": 6, "needs_attention": false, "next_feeding_at": "2026-12-29T06:42:00+13:00" },
     "bank": { "used": 180, "max": 200 }
   }

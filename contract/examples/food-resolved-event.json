@@ -1,0 +1,21 @@
+{
+  "v": 1, "type": "event", "id": "m-1044", "session": "a1b2",
+  "sent_at": "2026-12-29T07:02:00+13:00",
+  "data": {
+    "v": 1,
+    "id": "a1b2:food:3",
+    "service": "melvor-idle-2",
+    "kind": "combat.food_low",
+    "severity": "error",
+    "state": "resolved",
+    "dedupe_key": "melvor-idle-2:ExampleCharacter:food",
+    "title": "Food is no longer low",
+    "fields": {
+      "character": "ExampleCharacter",
+      "item_id": "MelvorBase:ExampleFood",
+      "quantity": 500,
+      "runs_out_at": null
+    },
+    "occurred_at": "2026-12-29T07:02:00+13:00"
+  }
+}

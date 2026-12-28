@@ -20,7 +20,13 @@ public sealed record SpellInfo(string Id, IReadOnlyList<RuneSupply> Runes);
 /// </summary>
 public sealed record CombatInfo(double Hp, double MaxHp, Supply? Food, Supply? Ammo, SpellInfo? Spell);
 
-public sealed record FarmingInfo(int Ready, int Growing, int GivingBonus, int Empty, DateTimeOffset? NextReadyAt);
+/// <summary>
+/// AutomationItems lists each farming automation item in use, or null when not read.
+/// RunsOutAt is null when an item ran out and dropped out of the game's estimate while plots remain empty.
+/// </summary>
+public sealed record FarmingInfo(
+    int Ready, int Growing, int GivingBonus, int Empty, DateTimeOffset? NextReadyAt,
+    IReadOnlyList<Supply>? AutomationItems = null);
 public sealed record RanchingInfo(int Animals, bool NeedsAttention, DateTimeOffset? NextFeedingAt);
 public sealed record BankInfo(int Used, int Max);
 

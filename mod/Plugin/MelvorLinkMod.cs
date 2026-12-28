@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Text.Json;
 using GamesByMalcs.Melvor2;
 using GamesByMalcs.Melvor2.Components.Actions;
@@ -10,42 +11,74 @@ using MelvorModLoader;
 namespace MelvorLink;
 
 /// <summary>
-/// The first version: writes what it reads to MelvorModLoader.log and connects to nothing, so the names and
-/// numbers can be checked against the screen before anything is built on them.
+/// Reads the game on Frame, evaluates alerts, and writes snapshots and alerts to MelvorModLoader.log.
+/// Connects to nothing yet.
 /// </summary>
 public sealed class MelvorLinkMod : IMod
 {
     const long EveryMs = 5000;
 
+    readonly AlertSettings _settings = new();
+    readonly ConcurrentQueue<Death> _deaths = new();
+
     ModContext _ctx = null!;
+    Alerts _alerts = null!;
     Game? _game;
     CombatEntity? _combat;
-    long _next;
-    SupplyTimes _times = NewTimes();
+    GameReader _reader = new();
+    SupplyTimes _times = null!;
     UseCounter _uses = new();
+    string _characterName = "";
+    long _next;
+    long _nextError;
 
-    // The save can be reported as loaded just before offline progress is applied.
-    static SupplyTimes NewTimes() => new(TimeSpan.FromSeconds(30));
+    SupplyTimes NewTimes() => new(_settings.Settle);
 
     public void OnLoad(ModContext ctx)
     {
         _ctx = ctx;
+        _alerts = new Alerts(Guid.NewGuid().ToString("N")[..8], _settings);
+        _times = NewTimes();
         ctx.Frame += OnFrame;
-        ctx.Log("Loaded. Logs a snapshot every 5 seconds; connects to nothing.");
+        ctx.Log("Loaded. Logs snapshots and alerts every 5 seconds; connects to nothing.");
     }
 
     void OnFrame()
     {
         long now = Environment.TickCount64;
-        if (now < _next) return;
-        _next = now + EveryMs;
         try
         {
             Game? game = GameAccess.CurrentGame is { IsSaveLoaded: true } open ? open : null;
             if (!ReferenceEquals(game, _game)) Rebind(game);
-            if (game != null) _ctx.Log("snapshot " + JsonSerializer.Serialize(_times.Update(GameReader.Read(game), _uses.Totals()), Wire.Options));
+            DrainDeaths();
+            if (now < _next) return;
+            _next = now + EveryMs;
+            if (game != null)
+            {
+                Snapshot snapshot = _times.Update(_reader.Read(game), _uses.Totals());
+                _ctx.Log("snapshot " + JsonSerializer.Serialize(snapshot, Wire.Options));
+                LogAlerts(_alerts.Update(snapshot));
+            }
         }
-        catch (Exception e) { _ctx.Log("The game could not be read: " + e); }
+        catch (Exception e)
+        {
+            if (now >= _nextError)
+            {
+                _nextError = now + EveryMs;
+                _ctx.Log("The game could not be read: " + e);
+            }
+        }
+    }
+
+    void DrainDeaths()
+    {
+        while (_deaths.TryDequeue(out Death? death)) LogAlerts(_alerts.Died(death));
+    }
+
+    void LogAlerts(IReadOnlyList<AlertEvent> alerts)
+    {
+        foreach (AlertEvent alert in alerts)
+            _ctx.Log("alert " + JsonSerializer.Serialize(alert, Wire.Options));
     }
 
     // A new Game object comes with every character that is opened.
@@ -63,10 +96,20 @@ public sealed class MelvorLinkMod : IMod
             _combat.Food.Inventory.ItemAdded -= OnTaken;
             _combat.MagicSpells.Inventory.ItemAdded -= OnTaken;
         }
+
+        try
+        {
+            DrainDeaths();
+            if (_game != null) LogAlerts(_alerts.Closed(DateTimeOffset.Now));
+        }
+        catch (Exception e) { _ctx.Log("Could not finish old character alerts: " + e); }
+
         _game = game;
         _times = NewTimes();
         _uses = new();
+        _reader = new();
         _combat = game == null ? null : GameReader.Entity<CombatEntity>(game, "MelvorBase:Combat");
+        Volatile.Write(ref _characterName, game?.CharacterName ?? "");
         if (game != null)
         {
             game.ActionManager.ActionStarted += OnStarted;
@@ -79,13 +122,28 @@ public sealed class MelvorLinkMod : IMod
             _combat.Food.Inventory.ItemAdded += OnTaken;
             _combat.MagicSpells.Inventory.ItemAdded += OnTaken;
         }
+        else if (game != null)
+        {
+            _ctx.Log("Combat entity was not found.");
+        }
         _ctx.Log(game == null ? "No character is open." : "Watching " + game.CharacterName);
     }
 
     // These can come on the game's background thread (offline progress). Nothing here may throw into the game.
     void OnStarted(object? sender, ActionStartedEventArgs e) => Event("started " + e.Action.Entity.Id);
     void OnStopped(object? sender, ActionStoppedEventArgs e) => Event("stopped " + e.Action.Entity.Id);
-    void OnDied(object? sender, PlayerDiedEventArgs e) => Event("died, lost " + (e.LostItem == null ? "nothing" : $"{e.LostItem.Quantity} {e.LostItem.Item.Id}"));
+
+    void OnDied(object? sender, PlayerDiedEventArgs e)
+    {
+        try
+        {
+            string character = Volatile.Read(ref _characterName);
+            _deaths.Enqueue(e.LostItem is { } lost
+                ? new Death(DateTimeOffset.Now, character, lost.Item.Id, (int)lost.Quantity)
+                : new Death(DateTimeOffset.Now, character));
+        }
+        catch { }
+    }
 
     void OnAmmo(object? sender, AmmoConsumedEventArgs e)
     {

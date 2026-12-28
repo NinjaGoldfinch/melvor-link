@@ -6,15 +6,6 @@ namespace MelvorLink.Core.Tests;
 
 public class CoreTests
 {
-    [Fact]
-    public void LowSupplySpeaksOncePerCrossing()
-    {
-        var food = new LowSupply(20);
-        SupplyChange[] seen = [food.Update(30), food.Update(20), food.Update(5), food.Update(21), food.Update(40)];
-        Assert.Equal(
-            [SupplyChange.None, SupplyChange.Opened, SupplyChange.None, SupplyChange.Resolved, SupplyChange.None], seen);
-    }
-
     static readonly DateTimeOffset Noon = new(2026, 12, 29, 12, 0, 0, TimeSpan.Zero);
 
     static PlotReading Harvestable => new(CanHarvest: true, CanPlant: false, CanWater: false, TimerEndsAt: null);
@@ -66,5 +57,60 @@ public class CoreTests
         JsonElement data = example.RootElement.GetProperty("data");
         Snapshot snapshot = data.Deserialize<Snapshot>(Wire.Options)!;
         Assert.True(JsonElement.DeepEquals(data, JsonSerializer.SerializeToElement(snapshot, Wire.Options)));
+    }
+
+    [Fact]
+    public void AlertEventsMatchTheContractExamples()
+    {
+        TimeSpan offset = TimeSpan.FromHours(13);
+        DateTimeOffset At(int hour, int minute, int second = 0) =>
+            new(2026, 12, 29, hour, minute, second, offset);
+
+        Snapshot Fight(DateTimeOffset at, int quantity, DateTimeOffset? runsOutAt) =>
+            new(at, "running", "ExampleCharacter", new ActionInfo("MelvorBase:Combat", "Example Enemy"),
+                new CombatInfo(310, 420, new Supply("MelvorBase:ExampleFood", quantity, runsOutAt), null, null),
+                null, null, null);
+
+        var alerts = new Alerts("a1b2");
+
+        // Settle over 30 s with plenty of food.
+        Assert.Empty(alerts.Update(Fight(At(6, 29, 0), 100, null)));
+        Assert.Empty(alerts.Update(Fight(At(6, 29, 30), 100, null)));
+
+        // 06:30:00: 18 left, runs out at 06:55:00 -> opens food:1 (warn).
+        IReadOnlyList<AlertEvent> opened = alerts.Update(Fight(At(6, 30), 18, At(6, 55)));
+        Assert.Single(opened);
+
+        // Advance without gaps until 06:55:00: 0 left -> worsens to food:2 (error).
+        for (DateTimeOffset t = At(6, 30, 20); t < At(6, 55); t = t.AddSeconds(20))
+            Assert.Empty(alerts.Update(Fight(t, 10, At(6, 55))));
+        IReadOnlyList<AlertEvent> worsened = alerts.Update(Fight(At(6, 55), 0, At(6, 55)));
+        Assert.Single(worsened);
+
+        // Advance until 07:02:00: restocked to 500 -> resolves food:3 (error).
+        for (DateTimeOffset t = At(6, 55, 20); t < At(7, 2); t = t.AddSeconds(20))
+            Assert.Empty(alerts.Update(Fight(t, 0, At(6, 55))));
+        IReadOnlyList<AlertEvent> resolved = alerts.Update(Fight(At(7, 2), 500, null));
+        Assert.Single(resolved);
+
+        // 08:10:00: death -> death:4.
+        IReadOnlyList<AlertEvent> died = alerts.Died(
+            new Death(At(8, 10), "ExampleCharacter", "MelvorBase:ExampleHelmet", 1));
+        Assert.Single(died);
+
+        AssertMatchesExample("food-low-event.json", opened[0]);
+        AssertMatchesExample("food-resolved-event.json", resolved[0]);
+        AssertMatchesExample("death-event.json", died[0]);
+    }
+
+    static void AssertMatchesExample(string filename, AlertEvent actual)
+    {
+        string text = File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "examples", filename));
+        using JsonDocument example = JsonDocument.Parse(text);
+        JsonElement expectedData = example.RootElement.GetProperty("data");
+        JsonElement actualData = JsonSerializer.SerializeToElement(actual, Wire.Options);
+        Assert.True(
+            JsonElement.DeepEquals(expectedData, actualData),
+            $"Expected {filename} data:\n{expectedData}\nActual:\n{actualData}");
     }
 }
