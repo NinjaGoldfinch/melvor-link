@@ -8,7 +8,7 @@ Statuses are as in docs/DESIGN.md. The numbers in task 1 are **Proposed**: they 
 
 - [x] The starter mod, checked in the game (2026-12-29)
 - [x] Farming plots counted from the plot's state
-- [x] Runes, and when food, ammo and runes run out (check `runs_out_at` against the combat footer)
+- [x] Runes, and when food, ammo and runes run out
 
 ## 1. Mod: alerts
 

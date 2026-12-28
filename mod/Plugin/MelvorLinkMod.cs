@@ -2,6 +2,7 @@ using System.Text.Json;
 using GamesByMalcs.Melvor2;
 using GamesByMalcs.Melvor2.Components.Actions;
 using GamesByMalcs.Melvor2.Components.Equipment;
+using GamesByMalcs.Melvor2.Components.Inventories;
 using GamesByMalcs.Melvor2.Entities.Combat;
 using MelvorLink.Core;
 using MelvorModLoader;
@@ -21,6 +22,7 @@ public sealed class MelvorLinkMod : IMod
     CombatEntity? _combat;
     long _next;
     SupplyTimes _times = NewTimes();
+    UseCounter _uses = new();
 
     // The save can be reported as loaded just before offline progress is applied.
     static SupplyTimes NewTimes() => new(TimeSpan.FromSeconds(30));
@@ -41,7 +43,7 @@ public sealed class MelvorLinkMod : IMod
         {
             Game? game = GameAccess.CurrentGame is { IsSaveLoaded: true } open ? open : null;
             if (!ReferenceEquals(game, _game)) Rebind(game);
-            if (game != null) _ctx.Log("snapshot " + JsonSerializer.Serialize(_times.Update(GameReader.Read(game)), Wire.Options));
+            if (game != null) _ctx.Log("snapshot " + JsonSerializer.Serialize(_times.Update(GameReader.Read(game), _uses.Totals()), Wire.Options));
         }
         catch (Exception e) { _ctx.Log("The game could not be read: " + e); }
     }
@@ -58,9 +60,12 @@ public sealed class MelvorLinkMod : IMod
         {
             _combat.Action.PlayerDied -= OnDied;
             _combat.Equipment.AmmoConsumed -= OnAmmo;
+            _combat.Food.Inventory.ItemAdded -= OnTaken;
+            _combat.MagicSpells.Inventory.ItemAdded -= OnTaken;
         }
         _game = game;
         _times = NewTimes();
+        _uses = new();
         _combat = game == null ? null : GameReader.Entity<CombatEntity>(game, "MelvorBase:Combat");
         if (game != null)
         {
@@ -71,6 +76,8 @@ public sealed class MelvorLinkMod : IMod
         {
             _combat.Action.PlayerDied += OnDied;
             _combat.Equipment.AmmoConsumed += OnAmmo;
+            _combat.Food.Inventory.ItemAdded += OnTaken;
+            _combat.MagicSpells.Inventory.ItemAdded += OnTaken;
         }
         _ctx.Log(game == null ? "No character is open." : "Watching " + game.CharacterName);
     }
@@ -82,7 +89,18 @@ public sealed class MelvorLinkMod : IMod
 
     void OnAmmo(object? sender, AmmoConsumedEventArgs e)
     {
-        if (e.Slot.Quantity % 100 == 0) Event($"ammo {e.Item.Id} {e.Slot.Quantity}");
+        try
+        {
+            _uses.Add(e.Item.Id, 1);
+            if (e.Slot.Quantity % 100 == 0) Event($"ammo {e.Item.Id} {e.Slot.Quantity}");
+        }
+        catch { }
+    }
+
+    void OnTaken(object? sender, ItemAddedEventArgs e)
+    {
+        try { _uses.Add(e.Item.Id, -(long)e.Quantity); }
+        catch { }
     }
 
     void Event(string text)
