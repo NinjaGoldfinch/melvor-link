@@ -19,16 +19,25 @@ Statuses: **Agreed** (the owner said so), **Proposed** (recommended, not confirm
 ## Read in the game's code (save version 0.11.9)
 
 - **Death stops combat.** `CombatActionComponent.PlayerDied` is raised, then the action stops. An idle alert always follows a death unless it is suppressed.
+- **Between enemies** combat stays started: the spawn timer runs inside the action. `Action.IsStarted` is false only when the fight has ended.
 - **Ammo** is needed when `CurrentWeapon.Weapon.RequiredAmmoType` is not null. The game takes an empty stack off. With none equipped the player cannot attack, but the fight goes on.
-- **Food** is eaten from the bank.
-- **Runes** are needed when `MagicSpells.CanUseSpells` is true and there is a `SelectedSpell`. Its `RuneStats.RuneCosts` gives each cast's cost, and `MagicSpells.Inventory` how many there are.
+- **Food** is eaten from the bank. Eating is automatic for everyone: it happens when a hit leaves health at or below 25% of the maximum, before modifiers (`Stats.AutoEatThreshold`). It does nothing when no food is selected or none is left. A hit larger than the health left kills before any food is eaten. So running out of food is the danger, not low health by itself.
+- **Runes** are needed when `MagicSpells.CanUseSpells` is true, which follows the attack style. They are taken from the bank; `MagicSpells.Inventory` gives how many there are. `SelectedSpell.RuneStats.RuneCosts` is the cost after modifiers, never below 1. A cast can use none (`RunePreservationChance`). Without enough of every rune, or with no spell selected, the player cannot attack, but the fight goes on. A selected imbuement uses runes of its own, which are not in that list.
 - **Farming plots** use `QueuedTimer`; ranching uses `TickTimer`. Both have `TicksLeft`.
+- **A farming plot's state** is in `plot.State`, and the plot's own properties of the same names mean something narrower. `State.CanPlant` is true for every empty plot, but `plot.CanPlant` only once a crop is selected. `State.CanWater` is true for a growing or regrowing plot, watered or not, but `plot.CanWater` is false once it is watered. A plot giving its bonus can be neither planted, watered nor harvested, and its timer is the end of the bonus.
+- **Farming automations** (plant, water, harvest, compost) are paid for from the bank and the wallet each time, often in wine. When the cost cannot be paid, that step is skipped and the game logs `CantAffordAutomationEventLogEntry`. The crops already planted keep growing.
 - **Ranching** feeds from one shared `FoodConsumptionTimer`. `RequiresAttention` covers what the player should look at.
 - **Offline progress** runs on a background thread, with no `Frame`. Events are raised there. The game's `EventLog` keeps its own entries afterwards.
+- **Opening a character:** `IsSaveLoaded` becomes true a little before offline progress starts, so a snapshot can be taken in between. The next one then holds hours of change a few seconds later. The same background run follows a wake from sleep.
+
+## Seen in the running game (2026-12-29)
+
+- Health, food, the enemy and the farming counts matched the screen, a plot giving its bonus among them.
+- `Frame` still comes when the window is minimised: snapshots stayed 5 seconds apart.
+- Changing from one activity to another left about a second with none active. An idle alert must wait longer than that.
 
 ## Only the running game can show
 
-- That the values match the screen.
+- That new values match the screen.
 - How `runs_out_at` compares with the combat footer's own "until depleted" time.
-- Whether `Frame` still comes at a useful rate when the window is minimised.
 - How long a snapshot takes on a large save.
