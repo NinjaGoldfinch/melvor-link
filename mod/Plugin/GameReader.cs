@@ -36,7 +36,15 @@ internal static class GameReader
         return new CombatInfo(
             combat.Player.Health.Current, combat.Player.Health.Max,
             food == null ? null : new Supply(food.Id, combat.Food.Inventory.GetQuantity(food)),
-            Ammo(game, combat));
+            Ammo(game, combat),
+            Spell(combat));
+    }
+
+    static SpellInfo? Spell(CombatEntity combat)
+    {
+        if (!combat.MagicSpells.CanUseSpells || combat.MagicSpells.SelectedSpell is not { } spell) return null;
+        return new SpellInfo(spell.Data.Id, spell.RuneStats.RuneCosts.Values.Select(cost => new RuneSupply(
+            cost.Value.Item.Id, cost.Value.Quantity, combat.MagicSpells.Inventory.GetQuantity(cost.Value.Item))).ToList());
     }
 
     static Supply? Ammo(Game game, CombatEntity combat)
