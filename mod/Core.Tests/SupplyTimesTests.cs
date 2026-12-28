@@ -10,9 +10,10 @@ public class SupplyTimesTests
     static DateTimeOffset At(double minutes) => Noon.AddMinutes(minutes);
 
     static Snapshot Fight(
-        double minutes, int food, SpellInfo? spell = null, string foodId = "food", string character = "one") =>
+        double minutes, int food, SpellInfo? spell = null, string foodId = "food", string character = "one",
+        Supply? ammo = null) =>
         new(At(minutes), "running", character, null,
-            new CombatInfo(10, 10, new Supply(foodId, food), null, spell), null, null, null);
+            new CombatInfo(10, 10, new Supply(foodId, food), ammo, spell), null, null, null);
 
     static DateTimeOffset? Food(SupplyTimes times, double minutes, int food, string foodId = "food", string character = "one") =>
         times.Update(Fight(minutes, food, null, foodId, character)).Combat!.Food!.RunsOutAt;
@@ -25,6 +26,12 @@ public class SupplyTimesTests
         return result;
     }
 
+    /// <summary>Feeds the same quantity every 15 seconds, up to but not at the last minute, expecting no answer.</summary>
+    static void Unused(SupplyTimes times, double from, double to, int food)
+    {
+        for (double m = from; m < to; m += 0.25) Assert.Null(Food(times, m, food));
+    }
+
     static SpellInfo Spell(int air, int mind, string id = "spell") =>
         new(id, [new RuneSupply("air", 4, air), new RuneSupply("mind", 1, mind)]);
 
@@ -34,6 +41,16 @@ public class SupplyTimesTests
     [Fact]
     public void SteadyUseGivesTheTimeLeft() =>
         Assert.Equal(At(10 + 90), Steady(new SupplyTimes(), 0, 10));
+
+    [Fact]
+    public void FoodAndAmmoAreTimedApart()
+    {
+        var times = new SupplyTimes();
+        times.Update(Fight(0, 100, ammo: new Supply("arrows", 1000)));
+        CombatInfo combat = times.Update(Fight(10, 90, ammo: new Supply("arrows", 800))).Combat!;
+        Assert.Equal(At(10 + 90), combat.Food!.RunsOutAt);
+        Assert.Equal(At(10 + 40), combat.Ammo!.RunsOutAt);
+    }
 
     [Fact]
     public void UseInBurstsIsAveraged()
@@ -130,9 +147,19 @@ public class SupplyTimesTests
         var times = new SupplyTimes(TimeSpan.FromSeconds(30));
         Assert.Null(Food(times, 0, 10_000));
         Assert.Null(Food(times, 0.25, 100));   // offline progress is applied
-        Assert.Null(Food(times, 0.5, 100));
-        Assert.Null(Food(times, 10, 91));
+        Unused(times, 0.5, 10.5, 100);
         Assert.Equal(At(10.5 + 90), Food(times, 10.5, 90));
+    }
+
+    [Fact]
+    public void UseWhileThePcSleptIsNotCounted()
+    {
+        var times = new SupplyTimes(TimeSpan.FromSeconds(30));
+        Unused(times, 0, 11, 1000);
+        Assert.Null(Food(times, 300, 1000));   // awake, offline progress not yet applied
+        Assert.Null(Food(times, 300.25, 200));
+        Unused(times, 300.5, 310.5, 200);
+        Assert.Equal(At(310.5 + 190), Food(times, 310.5, 190));
     }
 
     [Fact]

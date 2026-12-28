@@ -14,7 +14,7 @@ Statuses: **Agreed** (the owner said so), **Proposed** (recommended, not confirm
 
 `contract/examples` is the reference. One envelope: `v`, `type`, `id`. The `data` of an `event` is a `ninja-contract` v1 event. Send `state: "resolved"` with the same `dedupe_key` when a problem ends.
 
-`runs_out_at` (food, ammo, each rune) is worked out in `mod/Core` from the falls in quantity over up to 60 minutes of snapshots. It is null until there are 10 minutes of readings and some use, or when it is over 100 years off. The readings are forgotten when the character, the item or the spell changes or combat stops, and none are kept for 30 seconds after a character is opened.
+`runs_out_at` (food, ammo, each rune) is worked out in `mod/Core` from the falls in quantity over up to 60 minutes of snapshots. It is null until there are 10 minutes of readings and some use, or when it is over 100 years off. The readings are forgotten when the character, the item or the spell changes or combat stops, and none are kept for 30 seconds after a character is opened. A wait of over 30 seconds between two snapshots, as when the PC sleeps, forgets them and starts those 30 seconds again.
 
 ## Read in the game's code (save version 0.11.9)
 

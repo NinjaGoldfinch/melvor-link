@@ -36,7 +36,8 @@ internal sealed class UseRate
 /// <summary>
 /// Fills in when food, ammo and runes run out, from the snapshots it is given in turn. The time is each
 /// snapshot's own. Nothing is read until the settling time after the first snapshot: a character just opened
-/// may not have had its offline progress applied, which would look like use.
+/// may not have had its offline progress applied, which would look like use. The same follows a wake from
+/// sleep, so when a settling time is set, a wait longer than it between two snapshots starts all of this again.
 /// </summary>
 public sealed class SupplyTimes(TimeSpan settle = default)
 {
@@ -44,6 +45,7 @@ public sealed class SupplyTimes(TimeSpan settle = default)
     readonly UseRate _ammo = new();
     readonly Dictionary<string, UseRate> _runes = [];
     DateTimeOffset? _first;
+    DateTimeOffset? _last;
     bool _settled;
     string? _character;
     string? _spell;
@@ -51,6 +53,14 @@ public sealed class SupplyTimes(TimeSpan settle = default)
     public Snapshot Update(Snapshot snapshot)
     {
         DateTimeOffset at = snapshot.TakenAt;
+        if (settle > TimeSpan.Zero && at - _last > settle)
+        {
+            Forget();
+            _first = null;
+            _settled = false;
+        }
+        _last = at;
+
         if (!_settled)
         {
             if (_first == null || at < _first) _first = at;
