@@ -13,9 +13,12 @@ using MelvorLink.Core;
 namespace MelvorLink;
 
 /// <summary>Reads the game. Call it from the Frame event only: never from the network's thread.</summary>
-internal static class GameReader
+internal sealed class GameReader
 {
-    public static Snapshot Read(Game game)
+    readonly AutomationItems _automation = new();
+    readonly Dictionary<string, Item> _seenAutomation = new(StringComparer.Ordinal);
+
+    public Snapshot Read(Game game)
     {
         DateTimeOffset now = DateTimeOffset.Now;
         return new Snapshot(now, "running", game.CharacterName, Action(game), Combat(game), Farming(game, now), Ranching(game, now), Bank(game));
@@ -57,11 +60,44 @@ internal static class GameReader
         return new Supply(needed.Id, 0);   // the game takes an empty stack off
     }
 
-    static FarmingInfo? Farming(Game game, DateTimeOffset now)
+    FarmingInfo? Farming(Game game, DateTimeOffset now)
     {
         if (Entity<FarmingEntity>(game, "MelvorBase:Farming") is not { } farming) return null;
-        return PlotSorting.Count(farming.Passive.ActivePlots.Values.Where(p => p.IsPurchased).Select(plot =>
-            new PlotReading(plot.CanHarvest, plot.State.CanPlant, plot.State.CanWater, Due(plot.State.Timer, now))));
+        var plotReadings = new List<PlotReading>();
+        var maxCosts = new Dictionary<string, int>(StringComparer.Ordinal);
+        foreach (var plot in farming.Passive.ActivePlots.Values)
+        {
+            if (!plot.IsPurchased) continue;
+            plotReadings.Add(new PlotReading(plot.CanHarvest, plot.State.CanPlant, plot.State.CanWater, Due(plot.State.Timer, now)));
+            if (plot.AutoPlant || plot.AutoHarvest || plot.AutoWater || plot.AutoCompost)
+            {
+                if (plot.SelectedRecipe is { } selected)
+                    foreach (var cost in selected.Stats.AutomationItemCost.Values)
+                        maxCosts[cost.Value.Item.Id] = Math.Max(maxCosts.GetValueOrDefault(cost.Value.Item.Id), cost.Value.Quantity);
+                if (plot.PlantedRecipe is { } planted)
+                    foreach (var cost in planted.Stats.AutomationItemCost.Values)
+                        maxCosts[cost.Value.Item.Id] = Math.Max(maxCosts.GetValueOrDefault(cost.Value.Item.Id), cost.Value.Quantity);
+            }
+        }
+        FarmingInfo info = PlotSorting.Count(plotReadings);
+        return info with { AutomationItems = ReadAutomation(farming, maxCosts, info.Empty, now) };
+    }
+
+    IReadOnlyList<Supply> ReadAutomation(
+        FarmingEntity farming, Dictionary<string, int> maxCosts, int emptyPlots, DateTimeOffset now)
+    {
+        var estimate = farming.Passive.GetWineUsageEstimate();
+        foreach (var (item, _) in estimate)
+            _seenAutomation[item.Id] = item;
+
+        var readings = new List<AutomationReading>(_seenAutomation.Count);
+        foreach ((string id, Item item) in _seenAutomation)
+        {
+            double perDay = estimate.TryGetValue(item, out double rate) ? rate : 0;
+            int quantity = farming.Passive.Inventory.GetQuantity(item);
+            readings.Add(new AutomationReading(id, quantity, perDay, maxCosts.GetValueOrDefault(id)));
+        }
+        return _automation.Update(readings, emptyPlots, now);
     }
 
     static RanchingInfo? Ranching(Game game, DateTimeOffset now)

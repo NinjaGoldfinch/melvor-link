@@ -16,18 +16,18 @@ The mod decides when something needs the owner, and writes each alert to its log
 
 **Shape**
 
-- [ ] `mod/Core` has one class that takes each snapshot, after its times are filled in, and returns the alerts that changed. It also takes a death, which comes from an event and not from a snapshot.
-- [ ] An alert is a `ninja-contract` v1 event, as in `contract/examples`. The plugin logs it as one line, `alert ` and its JSON. Core does not know where alerts go.
-- [ ] Each alert says once that it opened and once that it resolved. When it gets worse it is sent once more, open, with the same `dedupe_key` and the higher severity.
-- [ ] `dedupe_key` is `melvor-idle-2:<character>:<name>`, with the name from the table. No alert is `critical` and none sets `needs_action`: those are for servers.
-- [ ] Every number below is in one settings record with these defaults. A settings file comes in task 2.
-- [ ] `LowSupply` goes when nothing uses it.
+- [x] `mod/Core` has one class that takes each snapshot, after its times are filled in, and returns the alerts that changed. It also takes a death, which comes from an event and not from a snapshot.
+- [x] An alert is a `ninja-contract` v1 event, as in `contract/examples`. The plugin logs it as one line, `alert ` and its JSON. Core does not know where alerts go.
+- [x] Each alert says once that it opened and once that it resolved. When it gets worse it is sent once more, open, with the same `dedupe_key` and the higher severity.
+- [x] `dedupe_key` is `melvor-idle-2:<character>:<name>`, with the name from the table. No alert is `critical` and none sets `needs_action`: those are for servers.
+- [x] Every number below is in one settings record with these defaults. A settings file comes in task 2.
+- [x] `LowSupply` goes when nothing uses it.
 
 **The alerts**
 
 | Name | Opens | Resolves | Severity |
 |---|---|---|---|
-| `food` | In combat: `runs_out_at` is within 30 minutes, or 10 or fewer are left. None left or none selected is worse | More than 45 minutes and more than 10 left, or the fight ends | `warn`, then `error` |
+| `food` | In combat: `runs_out_at` is within 30 minutes, or 10 or fewer are left. None left or none selected is worse | More than 45 minutes and more than 15 left, or the fight ends | `warn`, then `error` |
 | `ammo` | In combat with a weapon that needs it: the same. A quantity of 0 is none left | The same | `warn`, then `error` |
 | `runes` | In combat with a spell: the rune that runs out first is within 30 minutes. Too few for one cast is worse | More than 45 minutes, or the fight or the spell ends | `warn`, then `error` |
 | `idle` | No action for 10 seconds, after one was seen active | An action starts | `warn` |
@@ -40,25 +40,25 @@ The mod decides when something needs the owner, and writes each alert to its log
 
 **Rules**
 
-- [ ] A death stops the action. No idle alert follows until another action has started and stopped.
-- [ ] Nothing opens in the first 30 seconds after a character is opened, or after a wait of over 30 seconds between two snapshots, as when the PC sleeps: offline progress may not have been applied. A death during offline progress is still reported.
-- [ ] When another character is opened or none is, the open alerts are resolved.
-- [ ] An unknown `runs_out_at` alone never opens an alert.
-- [ ] A value that moves back and forth across a limit does not send more than one alert.
-- [ ] There is no alert for low health. Eating is automatic, so food is what matters.
-- [ ] Times come from the snapshots, so no test sleeps.
+- [x] A death stops the action. No idle alert follows until another action has started and stopped.
+- [x] Nothing opens in the first 30 seconds after a character is opened, or after a wait of over 30 seconds between two snapshots, as when the PC sleeps: offline progress may not have been applied. A death during offline progress is still reported.
+- [x] When another character is opened or none is, the open alerts are resolved.
+- [x] An unknown `runs_out_at` alone never opens an alert.
+- [x] A value that moves back and forth across a limit does not send more than one alert.
+- [x] There is no alert for low health. Eating is automatic, so food is what matters.
+- [x] Times come from the snapshots, so no test sleeps.
 
 **What to read**
 
-- Wine: `farming.Passive.GetWineUsageEstimate()` gives each item the farming automations use and how many a day, by the game's own estimate. It is empty when none is on. The quantity is `farming.Passive.Inventory.GetQuantity(item)`. Put them in the snapshot as a list, each with an id, a quantity and `runs_out_at`, which needs no waiting here.
+- Wine: `farming.Passive.GetWineUsageEstimate()` returns a `Dictionary<Item, double>` of each item the farming plots reference and how many a day, by the game's own estimate; a planted plot with its automations off still adds its item at 0 a day (which is treated as not in the estimate). The quantity is `farming.Passive.Inventory.GetQuantity(item)`. Put them in the snapshot as a list, each with an id, a quantity and `runs_out_at`, which needs no waiting here.
 - Farming: with auto-harvest on, a plot that stays ready means that the harvest failed: the bank is full or the wine has run out.
 - Ranching: `RequiresAttention` is true when an enclosure's maintenance or its animals' average happiness, hunger or satisfaction is at 75% or less, or when an animal wants to be petted.
 - Death: `PlayerDied` can be raised on the game's background thread. The handler only puts it in a thread-safe queue, and the `Frame` event empties the queue.
 
 **Also**
 
-- [ ] `contract/examples` has a food alert that opens and resolves, and a death.
-- [ ] docs/DESIGN.md gains the facts above.
+- [x] `contract/examples` has a food alert that opens and resolves, and a death.
+- [x] docs/DESIGN.md gains the facts above.
 
 ## 2. Mod: connection
 

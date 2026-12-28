@@ -2,7 +2,7 @@
 
 Sends what a Melvor Idle 2 character is doing to Discord: alerts as they happen (death, low food or ammo, idle, farming, ranching, a full bank) and a status when asked. The mod only reads the game. It never changes it.
 
-**Status:** early. The mod writes what it reads to a log and connects to nothing yet. [docs/PLAN.md](docs/PLAN.md) has what comes next.
+**Status:** early. The mod logs snapshots and alerts to `MelvorModLoader.log` and connects to nothing yet. [docs/PLAN.md](docs/PLAN.md) has what comes next.
 
 ```text
 Melvor Idle 2 (PC)          bridge                     Discord
