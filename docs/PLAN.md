@@ -1,41 +1,95 @@
 # Plan
 
-One heading is one task. Tasks 1 and 7 end with the owner in the game.
+One heading is one task. Tasks 4 and 5 end with the owner. The prototype is done when task 4 is: food runs low in the game, and an alert arrives.
 
-## 1. Check the starter mod in the game (the owner, no agent)
+Statuses are as in docs/DESIGN.md. The numbers in task 1 are **Proposed**: they are starting values, to be tuned from the log.
 
-- [ ] Install it, play for ten minutes, minimise the window for two of them
-- [ ] Compare the log's numbers with the screen, and write what is wrong in docs/DESIGN.md
+## Done
 
-## 2. Mod: alerts in Core
+- [x] The starter mod, checked in the game (2026-12-29)
+- [x] Farming plots counted from the plot's state
+- [x] Runes, and when food, ammo and runes run out (check `runs_out_at` against the combat footer)
 
-- [ ] Events for death, idle (after 1.5 seconds, not after a death), low and no food, low and no ammo, plots ready, ranch attention, bank nearly full and full
-- [ ] Each says once that it began and once that it ended, and a test shows both
-- [ ] After offline progress, compare before and after, and report a death or a stop that happened meanwhile
+## 1. Mod: alerts
 
-## 3. Mod: connection in Core
+The mod decides when something needs the owner, and writes each alert to its log. Nothing is sent yet.
 
+**Shape**
+
+- [ ] `mod/Core` has one class that takes each snapshot, after its times are filled in, and returns the alerts that changed. It also takes a death, which comes from an event and not from a snapshot.
+- [ ] An alert is a `ninja-contract` v1 event, as in `contract/examples`. The plugin logs it as one line, `alert ` and its JSON. Core does not know where alerts go.
+- [ ] Each alert says once that it opened and once that it resolved. When it gets worse it is sent once more, open, with the same `dedupe_key` and the higher severity.
+- [ ] `dedupe_key` is `melvor-idle-2:<character>:<name>`, with the name from the table. No alert is `critical` and none sets `needs_action`: those are for servers.
+- [ ] Every number below is in one settings record with these defaults. A settings file comes in task 2.
+- [ ] `LowSupply` goes when nothing uses it.
+
+**The alerts**
+
+| Name | Opens | Resolves | Severity |
+|---|---|---|---|
+| `food` | In combat: `runs_out_at` is within 30 minutes, or 10 or fewer are left. None left or none selected is worse | More than 45 minutes and more than 10 left, or the fight ends | `warn`, then `error` |
+| `ammo` | In combat with a weapon that needs it: the same. A quantity of 0 is none left | The same | `warn`, then `error` |
+| `runes` | In combat with a spell: the rune that runs out first is within 30 minutes. Too few for one cast is worse | More than 45 minutes, or the fight or the spell ends | `warn`, then `error` |
+| `idle` | No action for 10 seconds, after one was seen active | An action starts | `warn` |
+| `farming` | A plot has been ready for 60 seconds | None is ready | `info` |
+| `wine` | An automation's item runs out within 12 hours. None left is worse | More than 18 hours, or nothing uses it | `info`, then `warn` |
+| `ranching` | Attention has been needed for 5 minutes without a break | It is not needed | `info` |
+| `bank` | 5 or fewer free slots. None free is worse | More than 8 free slots | `info`, then `warn` |
+
+- **Death** is one event with no `dedupe_key`, of severity `error`, that says what was lost.
+
+**Rules**
+
+- [ ] A death stops the action. No idle alert follows until another action has started and stopped.
+- [ ] Nothing opens in the first 30 seconds after a character is opened, or after a wait of over 30 seconds between two snapshots, as when the PC sleeps: offline progress may not have been applied. A death during offline progress is still reported.
+- [ ] When another character is opened or none is, the open alerts are resolved.
+- [ ] An unknown `runs_out_at` alone never opens an alert.
+- [ ] A value that moves back and forth across a limit does not send more than one alert.
+- [ ] There is no alert for low health. Eating is automatic, so food is what matters.
+- [ ] Times come from the snapshots, so no test sleeps.
+
+**What to read**
+
+- Wine: `farming.Passive.GetWineUsageEstimate()` gives each item the farming automations use and how many a day, by the game's own estimate. It is empty when none is on. The quantity is `farming.Passive.Inventory.GetQuantity(item)`. Put them in the snapshot as a list, each with an id, a quantity and `runs_out_at`, which needs no waiting here.
+- Farming: with auto-harvest on, a plot that stays ready means that the harvest failed: the bank is full or the wine has run out.
+- Ranching: `RequiresAttention` is true when an enclosure's maintenance or its animals' average happiness, hunger or satisfaction is at 75% or less, or when an animal wants to be petted.
+- Death: `PlayerDied` can be raised on the game's background thread. The handler only puts it in a thread-safe queue, and the `Frame` event empties the queue.
+
+**Also**
+
+- [ ] `contract/examples` has a food alert that opens and resolves, and a death.
+- [ ] docs/DESIGN.md gains the facts above.
+
+## 2. Mod: connection
+
+- [ ] Where alerts go is a part that can be swapped, with the bridge as the first. A Discord webhook may come later
 - [ ] One task owns the socket's sends, through a bounded queue that never blocks the game
-- [ ] Reconnect with a growing, partly random pause from 2 to 60 seconds, then send a fresh snapshot
+- [ ] Reconnect with a growing, partly random pause from 2 to 60 seconds, then send a fresh snapshot and the alerts that are still open
 - [ ] KeepAliveTimeout is set, and a read is always pending
-- [ ] Settings file: address, token, thresholds
+- [ ] A settings file: address, token, and the numbers of task 1. An unknown key is an error in the log, and the mod carries on with the defaults
+- [ ] The plugin uses it, and answers `status.get`
+- [ ] Nothing about the owner is in the code: no address of theirs, channel, topic or token
 
-## 4. Bridge: accept the mod
+## 3. Bridge
 
-- [ ] WebSocket server with token check, `Origin` refusal and a size limit; it keeps the last snapshot
+- [ ] WebSocket server with a token check, `Origin` refusal and a size limit; it keeps the last snapshot
+- [ ] Forward alerts to `ninja-notify`, retry a failed one, and never send the same id twice
+- [ ] Report the game as gone when the mod has been silent for a set time, and resolve what it left open
 - [ ] A fake mod in the tests covers connect, drop, reconnect and nonsense messages
 
-## 5. Bridge: alerts to ninja-notify
+## 4. Set it up (the owner, no agent)
 
-- [ ] Forward events, retry a failed one, and never send the same id twice
-- [ ] Report the game as gone when the mod has been silent for a set time
+- [ ] `ninja-notify` has a token for the bridge and a route for `melvor-idle-2`, with a Discord channel and an ntfy topic of its own
+- [ ] Run the bridge, install the mod with its settings, and see a real alert arrive
 
-## 6. Bridge: status in Discord
+## 5. Status in Discord
 
-- [ ] `/melvor status`, for the owner alone, answered within Discord's 3 seconds
+- [ ] `/melvor status`, for the owner alone, answered within Discord's 3 seconds, from the bridge's own Discord application
 - [ ] Falls back to the last snapshot, with its age, when the mod does not answer
+- [ ] The owner checks it in the game
 
-## 7. Plugin: join it up
+## Later
 
-- [ ] Plugin uses Core's alerts and connection, and answers `status.get`
-- [ ] The owner checks a death, an idle, a food alert and a status in the game
+- **An unsafe fight:** warn when an enemy can kill from the health at which eating starts. `Enemy.Stats.MaxHit` is before armour, resistance and ward, and says nothing about special attacks, so it is not enough by itself.
+- **A public version (the owner is considering it):** each player gives the mod their own Discord webhook or ntfy address, so nobody needs the bridge or `ninja-notify`. Before the repository is public, move CI off the owner's runner.
+- **Melvor Idle 1.**
