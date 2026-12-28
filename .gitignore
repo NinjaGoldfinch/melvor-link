@@ -1,0 +1,10 @@
+bin/
+obj/
+target/
+# The game's own code never goes in this repository, not even as reference copies.
+GamesByMalcs.*.dll
+GodotSharp.dll
+MelvorModLoader.dll
+refs/
+settings.json
+*.env

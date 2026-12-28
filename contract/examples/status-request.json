@@ -1,0 +1,1 @@
+{ "v": 1, "type": "request", "id": "r-77", "method": "status.get", "params": { "include": ["action", "combat", "farming"] } }

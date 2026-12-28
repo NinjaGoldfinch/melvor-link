@@ -1,0 +1,22 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <AssemblyName>MelvorLink</AssemblyName>
+    <RootNamespace>MelvorLink</RootNamespace>
+    <Version>0.1.0</Version>
+    <GenerateDependencyFile>false</GenerateDependencyFile>
+    <DebugType>none</DebugType>
+    <GameData>$(GameDir)/data_GamesByMalcs.Melvor2_windows_x86_64</GameData>
+  </PropertyGroup>
+  <!-- On the PC: dotnet build mod/Plugin -c Release -p:Install=true -p:GameDir="..." -->
+  <PropertyGroup Condition="'$(Install)' == 'true'">
+    <OutputPath>$(GameDir)/mods/MelvorLink/</OutputPath>
+    <AppendTargetFrameworkToOutputPath>false</AppendTargetFrameworkToOutputPath>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../Core/MelvorLink.Core.csproj" />
+    <!-- Private=false: the running game already has these. -->
+    <Reference Include="MelvorModLoader"><HintPath>$(GameDir)/data_MelvorModLoader_windows_x86_64/MelvorModLoader.dll</HintPath><Private>false</Private></Reference>
+    <Reference Include="GodotSharp"><HintPath>$(GameData)/GodotSharp.dll</HintPath><Private>false</Private></Reference>
+    <Reference Include="GamesByMalcs.Melvor2"><HintPath>$(GameData)/GamesByMalcs.Melvor2.dll</HintPath><Private>false</Private></Reference>
+  </ItemGroup>
+</Project>

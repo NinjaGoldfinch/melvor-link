@@ -1,0 +1,86 @@
+using GamesByMalcs.Melvor2;
+using GamesByMalcs.Melvor2.Components.Equipment;
+using GamesByMalcs.Melvor2.Core.QueuedTimers;
+using GamesByMalcs.Melvor2.Core.TickTimer;
+using GamesByMalcs.Melvor2.Data.Items;
+using GamesByMalcs.Melvor2.Entities;
+using GamesByMalcs.Melvor2.Entities.Bank;
+using GamesByMalcs.Melvor2.Entities.Combat;
+using GamesByMalcs.Melvor2.Entities.Farming;
+using GamesByMalcs.Melvor2.Entities.Ranching;
+using MelvorLink.Core;
+
+namespace MelvorLink;
+
+/// <summary>Reads the game. Call it from the Frame event only: never from the network's thread.</summary>
+internal static class GameReader
+{
+    public static Snapshot Read(Game game)
+    {
+        DateTimeOffset now = DateTimeOffset.Now;
+        return new Snapshot(now, "running", game.CharacterName, Action(game), Combat(game), Farming(game, now), Ranching(game, now), Bank(game));
+    }
+
+    public static T? Entity<T>(Game game, string id) where T : GameEntity =>
+        game.Entities.TryGetObjectById(id, out GameEntity? entity) ? entity as T : null;
+
+    static ActionInfo? Action(Game game) =>
+        game.ActionManager.ActiveActions.LastOrDefault() is { } action
+            ? new ActionInfo(action.Entity.Id, action.CurrentDescription?.DisplayName.Text ?? "")
+            : null;
+
+    static CombatInfo? Combat(Game game)
+    {
+        if (Entity<CombatEntity>(game, "MelvorBase:Combat") is not { } combat || !combat.Action.IsStarted) return null;
+        Item? food = combat.Food.SelectedFood?.Item;
+        return new CombatInfo(
+            combat.Player.Health.Current, combat.Player.Health.Max,
+            food == null ? null : new Supply(food.Id, combat.Food.Inventory.GetQuantity(food)),
+            Ammo(game, combat));
+    }
+
+    static Supply? Ammo(Game game, CombatEntity combat)
+    {
+        if (combat.Equipment.CurrentWeapon.Weapon.RequiredAmmoType is not { } needed) return null;
+        foreach (EquipmentSlot slot in game.Data.GetDataRegistryOutput<EquipmentSlot>().GetAllObjects())
+            if (combat.Equipment.TryGetActiveSlot(slot, out IActiveEquipmentSlot? active) && active.Equipped is { } equipped
+                && equipped.Item.Capabilities.TryGet(out EquipmentCapability? gear) && gear.AmmoType == needed)
+                return new Supply(equipped.Item.Id, active.Quantity);
+        return new Supply(needed.Id, 0);   // the game takes an empty stack off
+    }
+
+    static FarmingInfo? Farming(Game game, DateTimeOffset now)
+    {
+        if (Entity<FarmingEntity>(game, "MelvorBase:Farming") is not { } farming) return null;
+        int ready = 0, growing = 0, empty = 0;
+        DateTimeOffset? next = null;
+        foreach (ActiveFarmingPlot plot in farming.Passive.ActivePlots.Values.Where(p => p.IsPurchased))
+        {
+            if (plot.CanHarvest) ready++;
+            else if (plot.CanPlant) empty++;
+            else if (Due(plot.State.Timer, now) is { } due)
+            {
+                growing++;
+                if (next == null || due < next) next = due;
+            }
+        }
+        return new FarmingInfo(ready, growing, empty, next);
+    }
+
+    static RanchingInfo? Ranching(Game game, DateTimeOffset now)
+    {
+        if (Entity<RanchingEntity>(game, "MelvorBase:Ranching") is not { } ranching) return null;
+        int animals = ranching.Passive.ActiveLand.Values.Sum(land => land.ActiveEnclosure?.ActiveAnimals.Count ?? 0);
+        return new RanchingInfo(animals, ranching.Passive.RequiresAttention, animals == 0 ? null : Due(ranching.Passive.FoodConsumptionTimer, now));
+    }
+
+    static BankInfo? Bank(Game game) =>
+        Entity<BankEntity>(game, "MelvorBase:Bank") is { } bank ? new BankInfo(bank.Inventory.StackCount, bank.Inventory.MaxStacks) : null;
+
+    // Farming plots and ranching use different timer classes with the same members.
+    static DateTimeOffset? Due(QueuedTimer? timer, DateTimeOffset now) =>
+        timer is { IsRunning: true } ? now.AddMilliseconds(TickTimer.TicksToMS(timer.TicksLeft)) : null;
+
+    static DateTimeOffset? Due(TickTimer? timer, DateTimeOffset now) =>
+        timer is { IsRunning: true } ? now.AddMilliseconds(TickTimer.TicksToMS(timer.TicksLeft)) : null;
+}

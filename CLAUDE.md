@@ -1,0 +1,13 @@
+# CLAUDE.md
+
+- `just check` is the gate. A change must pass it.
+- Never commit a DLL, or code copied out of the game or from another mod. Melvor Mod Loader's licence allows small, credited excerpts only.
+- **You cannot run the game.** Compiling proves that names exist, not that values are right. Say in the pull request what the owner must look at in the game, as a short list.
+- Put logic in `mod/Core`, with tests. `mod/Plugin` only reads the game and calls Core.
+- The network's thread never touches a game or Godot object. Reads happen in the loader's `Frame` event.
+- A handler of a game event never throws, never blocks and can run on the game's background thread.
+- The mod only reads. No message may change the game.
+- Compare ids, never names: names are translated.
+- A change to a message changes `contract/examples` in the same pull request, so both sides' tests see it.
+- Tests use no network and do not sleep.
+- British spelling. No AI attribution in commits, pull requests or documents.

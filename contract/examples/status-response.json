@@ -1,0 +1,17 @@
+{
+  "v": 1, "type": "response", "id": "m-1043", "reply_to": "r-77", "ok": true,
+  "data": {
+    "taken_at": "2026-12-29T06:30:01+13:00",
+    "game_state": "running",
+    "character": "ExampleCharacter",
+    "action": { "skill_id": "MelvorBase:Combat", "target": "Example Enemy" },
+    "combat": {
+      "hp": 310, "max_hp": 420,
+      "food": { "id": "MelvorBase:ExampleFood", "quantity": 18 },
+      "ammo": { "id": "MelvorBase:ExampleArrows", "quantity": 640 }
+    },
+    "farming": { "ready": 2, "growing": 4, "empty": 0, "next_ready_at": "2026-12-29T07:10:00+13:00" },
+    "ranching": { "animals": 6, "needs_attention": false, "next_feeding_at": "2026-12-29T06:42:00+13:00" },
+    "bank": { "used": 180, "max": 200 }
+  }
+}

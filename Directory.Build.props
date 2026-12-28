@@ -1,0 +1,16 @@
+<Project>
+  <!-- GameDir: a folder laid out like the game's. On the factory box it holds
+       reference copies only (/opt/melvor-refs); on the PC it is the real game folder.
+       Pass -p:GameDir="..." or set an environment variable named GameDir. -->
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <!-- The SDK's own git reader stops the build in a SHA-256 repository. Nothing here needs it. -->
+    <EnableSourceControlManagerQueries>false</EnableSourceControlManagerQueries>
+    <RestorePackagesWithLockFile>true</RestorePackagesWithLockFile>
+    <GameDir Condition="'$(GameDir)' == '' and !$([MSBuild]::IsOSPlatform('Windows'))">/opt/melvor-refs</GameDir>
+    <GameDir Condition="'$(GameDir)' == ''">C:\Program Files (x86)\Steam\steamapps\common\Melvor Idle 2</GameDir>
+  </PropertyGroup>
+</Project>
