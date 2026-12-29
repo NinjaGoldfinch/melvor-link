@@ -2,7 +2,7 @@
 
 Sends what a Melvor Idle 2 character is doing to Discord: alerts as they happen (death, low food or ammo, idle, farming, ranching, a full bank) and a status when asked. The mod only reads the game. It never changes it.
 
-**Status:** early. The mod logs snapshots and alerts to `MelvorModLoader.log` and connects to nothing yet. [docs/PLAN.md](docs/PLAN.md) has what comes next.
+**Status:** early. The mod logs snapshots and alerts to `MelvorModLoader.log`. With a settings file it also connects to a bridge, sends it both and answers its status request. The bridge itself is not written yet. [docs/PLAN.md](docs/PLAN.md) has what comes next.
 
 ```text
 Melvor Idle 2 (PC)          bridge                     Discord
@@ -41,6 +41,24 @@ dotnet build mod/Plugin -c Release -p:Install=true -p:GameDir="G:\SteamLibrary\s
 ```
 
 This builds against the real game and puts the mod in `mods\MelvorLink`. Its log lines are in `MelvorModLoader.log` in the game folder.
+
+## Settings
+
+The mod reads `%APPDATA%\MelvorLink\settings.json` once, when it loads. Make the folder and the file yourself, and edit the file in an editor such as Notepad. Do not write it with a command that holds the token: PowerShell keeps typed commands in a history file.
+
+```json
+{
+  "address": "ws://127.0.0.1:8790",
+  "token": "example-token-not-real",
+  "alerts": { "supply_open_minutes": 30, "supply_resolve_minutes": 45 }
+}
+```
+
+- `address` is where the bridge listens: `wss://`, or `ws://` to the same computer only.
+- `token` must be long and random (32 random bytes or more), and is the one the bridge is given. The one above is made up.
+- `alerts` can be left out. [docs/DESIGN.md](docs/DESIGN.md#settings-file) lists every number with its range.
+
+The file is outside the game's folder, so the mod folder can be shared without the token. Without the file the mod only logs. Errors in it are written to `MelvorModLoader.log`.
 
 ## After a game update
 
