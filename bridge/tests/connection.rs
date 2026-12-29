@@ -23,6 +23,8 @@ use tokio_tungstenite::{WebSocketStream, client_async};
 type Mod = WebSocketStream<DuplexStream>;
 
 const PIPE: usize = 64 * 1024;
+/// In made-up time. The one-second tick keeps the clock moving, so a wait without a limit would never end.
+const WAIT: Duration = Duration::from_secs(30);
 const WRONG_TOKEN: &str = "made-up-wrong-token-2222222222222222222";
 
 /// What the fake hub does with the next post.
@@ -108,15 +110,16 @@ impl Rig {
     /// A raw connection, as cloudflared would open it.
     async fn open(&self, pipe: usize) -> DuplexStream {
         let (near, far) = duplex(pipe);
-        let admitted = self.bridge.admit().await;
+        let admitted = timeout(WAIT, self.bridge.admit());
+        let admitted = admitted.await.expect("no room in the HTTP part");
         self.bridge.serve(admitted, far);
         near
     }
 
     async fn websocket(&self, pipe: usize) -> Mod {
         let stream = self.open(pipe).await;
-        let upgraded = client_async("ws://bridge.test/", stream).await;
-        upgraded.expect("no upgrade").0
+        let upgraded = timeout(WAIT, client_async("ws://bridge.test/", stream)).await;
+        upgraded.expect("no answer").expect("no upgrade").0
     }
 
     async fn status(&self, origin: Option<&str>) -> u16 {
@@ -126,7 +129,9 @@ impl Rig {
                 .headers_mut()
                 .insert("origin", origin.parse().unwrap());
         }
-        match client_async(request, self.open(PIPE).await).await {
+        let stream = self.open(PIPE).await;
+        let answer = timeout(WAIT, client_async(request, stream)).await;
+        match answer.expect("no answer") {
             Ok(_) => 101,
             Err(Error::Http(response)) => response.status().as_u16(),
             Err(error) => panic!("{error}"),
@@ -384,7 +389,8 @@ async fn http_before_the_upgrade() {
         let request = format!("GET {path} HTTP/1.1\r\nHost: bridge.test\r\n\r\n");
         stream.write_all(request.as_bytes()).await.unwrap();
         let mut answer = String::new();
-        stream.read_to_string(&mut answer).await.unwrap();
+        let read = stream.read_to_string(&mut answer);
+        timeout(WAIT, read).await.expect("not closed").unwrap();
         answer
     };
     let health = get("/healthz").await;
@@ -444,7 +450,7 @@ async fn the_17th_waiting_connection_and_places_that_come_back() {
     settle().await;
 
     for _ in 0..20 {
-        // A good hello, a wrong token, something else first, and a drop right after the upgrade.
+        // A good hello and then a drop, a wrong token, something else first, and a drop right after the upgrade.
         rig.connect().await;
         for first in [hello(WRONG_TOKEN), food("nonsense:1")] {
             let mut client = rig.websocket(PIPE).await;
@@ -459,6 +465,20 @@ async fn the_17th_waiting_connection_and_places_that_come_back() {
         waiting.push(rig.websocket(PIPE).await);
     }
     assert_eq!(rig.status(None).await, 503);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_good_hello_gives_the_place_back_at_once() {
+    let rig = Rig::new();
+    let mut mod_ = rig.connect().await;
+    let mut waiting = Vec::new();
+    for _ in 0..16 {
+        waiting.push(rig.websocket(PIPE).await);
+    }
+    assert_eq!(rig.status(None).await, 503);
+    send(&mut mod_, food("a:food:1")).await;
+    settle().await;
+    assert_eq!(rig.posts().len(), 1);
 }
 
 #[tokio::test(start_paused = true)]

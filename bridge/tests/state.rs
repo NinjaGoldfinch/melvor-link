@@ -69,6 +69,53 @@ fn an_open_alert_is_remembered_after_1024_others() {
 }
 
 #[test]
+fn an_id_that_is_not_open_is_remembered_for_1024_ids() {
+    let mut state = state();
+    let connection = state.hello(at(0));
+    let mut death = alert("a:death:1", "x", "open");
+    death["state"] = Value::Null;
+    death["dedupe_key"] = Value::Null;
+    let resolved = alert("a:food:2", "food", "resolved");
+    let other = |number: u32| alert(&format!("a:x:{number}"), "x", "resolved");
+
+    for first in [death, resolved] {
+        passed(state.alert(connection, &first));
+        for number in 1..1024 {
+            state.alert(connection, &other(number));
+        }
+        assert!(matches!(state.alert(connection, &first), Alert::Repeated));
+        state.alert(connection, &other(1024));
+        passed(state.alert(connection, &first));
+    }
+}
+
+#[test]
+fn an_alert_the_mod_resolved_is_not_resolved_again() {
+    let mut state = state();
+    let connection = state.hello(at(0));
+    passed(state.alert(connection, &alert("a:food:1", "food", "open")));
+    passed(state.alert(connection, &alert("a:food:2", "food", "resolved")));
+    state.ended(connection, at(1));
+    assert!(state.tick(at(301)).is_empty());
+}
+
+#[test]
+fn a_newer_alert_with_the_same_key_replaces_the_open_one() {
+    let mut state = state();
+    let first = state.hello(at(0));
+    passed(state.alert(first, &alert("a:food:1", "food", "open")));
+    let newer = alert("a:food:2", "food", "open");
+    passed(state.alert(first, &newer));
+    state.ended(first, at(1));
+    assert_eq!(titles(&state.tick(at(301))), ["The game is gone"]);
+
+    let second = state.hello(at(400));
+    let again = passed(state.alert(second, &newer));
+    assert_eq!(again.state.as_deref(), Some("open"));
+    assert!(again.id.starts_with("bridge-"));
+}
+
+#[test]
 fn gone_once_and_back_once() {
     let mut state = state();
     let connection = state.hello(at(0));
