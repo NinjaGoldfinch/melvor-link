@@ -1,0 +1,416 @@
+//! The listener: what happens before the upgrade, one task for each WebSocket, and the program's loop.
+//! Anyone on the internet can get here, so nothing without the token changes anything.
+
+use crate::hub::{Hub, send_loop};
+use crate::log::{Log, LogLimit};
+use crate::queue::Queue;
+use crate::state::{Alert, State};
+use crate::{Message, Token, VERSION};
+use axum::Router;
+use axum::extract::State as Shares;
+use axum::extract::ws::rejection::WebSocketUpgradeRejection;
+use axum::extract::ws::{CloseFrame, Message as Frame, WebSocket, WebSocketUpgrade};
+use axum::http::{HeaderMap, StatusCode, header};
+use axum::response::{IntoResponse, Response};
+use axum::routing::get;
+use hyper_util::rt::TokioIo;
+use hyper_util::service::TowerToHyperService;
+use std::future::Future;
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::Duration;
+use tokio::io::{AsyncRead, AsyncWrite};
+use tokio::net::TcpListener;
+use tokio::sync::{Notify, OwnedSemaphorePermit, Semaphore, watch};
+use tokio::task::JoinHandle;
+use tokio::time::{Instant, sleep, sleep_until, timeout, timeout_at};
+
+/// Connections that have not yet sent a good `hello`.
+pub const PLACES: usize = 16;
+/// Connections in the HTTP part. More wait in the system's queue.
+pub const HTTP_PLACES: usize = 64;
+pub const MAX_MESSAGE: usize = 64 * 1024;
+pub const MAX_HELLO: usize = 4 * 1024;
+
+/// For the whole HTTP part, and again for the `hello`.
+const FIRST_LIMIT: Duration = Duration::from_secs(10);
+const SEND_LIMIT: Duration = Duration::from_secs(10);
+const CLOSE_LIMIT: Duration = Duration::from_secs(5);
+const PING_EVERY: Duration = Duration::from_secs(20);
+const SILENCE: Duration = Duration::from_secs(60);
+const STOP_LIMIT: Duration = Duration::from_secs(5);
+
+const NORMAL: u16 = 1000;
+const GOING_AWAY: u16 = 1001;
+const PROTOCOL_ERROR: u16 = 1002;
+const POLICY: u16 = 1008;
+
+pub(crate) struct Inner {
+    pub(crate) state: State,
+    pub(crate) queue: Queue,
+    refused_token: LogLimit,
+    ignored: LogLimit,
+}
+
+/// What every task shares. The lock is never held across an `await`.
+pub(crate) struct Shared {
+    token: Token,
+    inner: Mutex<Inner>,
+    pub(crate) wake: Notify,
+    pub(crate) log: Log,
+    start: Instant,
+    stopping: watch::Sender<bool>,
+    /// The number of the current mod's connection.
+    current: watch::Sender<u64>,
+    /// Each mod's connection holds a receiver until it has ended.
+    mods: watch::Sender<()>,
+    places: Arc<Semaphore>,
+    http: Arc<Semaphore>,
+}
+
+impl Shared {
+    pub(crate) fn lock(&self) -> MutexGuard<'_, Inner> {
+        // Poisoned only by a panic, after which nothing here can be trusted.
+        self.inner.lock().unwrap_or_else(|_| {
+            self.log.line("The bridge's memory is broken. Stopping.");
+            std::process::exit(1)
+        })
+    }
+
+    pub(crate) fn now(&self) -> Duration {
+        self.start.elapsed()
+    }
+
+    pub(crate) fn is_stopping(&self) -> bool {
+        *self.stopping.borrow()
+    }
+
+    /// Queues events for the hub.
+    fn pass_on(&self, inner: &mut Inner, events: impl IntoIterator<Item = crate::event::HubEvent>) {
+        for event in events {
+            self.log.line(&format!("Passed on {}.", event.summary()));
+            if let Some(line) = inner.queue.push(event) {
+                self.log.line(line);
+            }
+            self.wake.notify_one();
+        }
+    }
+
+    fn ignore(&self, inner: &mut Inner, line: &str) {
+        if inner.ignored.allow(line, self.now()) {
+            self.log.line(line);
+        }
+    }
+}
+
+/// The bridge without its listener, so that tests can give it streams of their own.
+#[derive(Clone)]
+pub struct Bridge {
+    shared: Arc<Shared>,
+}
+
+/// The tasks that run beside the connections. Neither ends by itself before the bridge stops.
+pub struct Tasks {
+    pub sender: JoinHandle<()>,
+    pub ticker: JoinHandle<()>,
+}
+
+impl Bridge {
+    /// `started` is the wall-clock time of the start, since 1970.
+    pub fn new(token: Token, gone_after: Duration, started: Duration, log: Log) -> Bridge {
+        let minute = Duration::from_secs(60);
+        Bridge {
+            shared: Arc::new(Shared {
+                token,
+                inner: Mutex::new(Inner {
+                    state: State::new(gone_after, started),
+                    queue: Queue::default(),
+                    refused_token: LogLimit::new(minute),
+                    ignored: LogLimit::new(minute),
+                }),
+                wake: Notify::new(),
+                log,
+                start: Instant::now(),
+                stopping: watch::Sender::new(false),
+                current: watch::Sender::new(0),
+                mods: watch::Sender::new(()),
+                places: Arc::new(Semaphore::new(PLACES)),
+                http: Arc::new(Semaphore::new(HTTP_PLACES)),
+            }),
+        }
+    }
+
+    /// Starts the sender and the one-second tick.
+    pub fn start(&self, hub: impl Hub) -> Tasks {
+        let sender = tokio::spawn(send_loop(self.shared.clone(), hub));
+        let shared = self.shared.clone();
+        let ticker = tokio::spawn(async move {
+            loop {
+                sleep(Duration::from_secs(1)).await;
+                let now = shared.now();
+                let mut inner = shared.lock();
+                let events = inner.state.tick(now);
+                shared.pass_on(&mut inner, events);
+            }
+        });
+        Tasks { sender, ticker }
+    }
+
+    /// The newest snapshot and how long ago it arrived.
+    pub fn snapshot(&self) -> Option<(serde_json::Value, Duration)> {
+        let now = self.shared.now();
+        let inner = self.shared.lock();
+        let (data, at) = inner.state.snapshot()?;
+        Some((data.clone(), now.saturating_sub(at)))
+    }
+
+    /// Waits for room in the HTTP part.
+    pub async fn admit(&self) -> Option<OwnedSemaphorePermit> {
+        // It fails only for a closed semaphore, and this one is never closed.
+        self.shared.http.clone().acquire_owned().await.ok()
+    }
+
+    /// Serves one connection in a task of its own.
+    pub fn serve<S>(&self, admitted: Option<OwnedSemaphorePermit>, stream: S)
+    where
+        S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+    {
+        let router = Router::new()
+            .route("/", get(upgrade))
+            .route("/healthz", get(|| async { VERSION }))
+            .with_state(self.shared.clone());
+        tokio::spawn(async move {
+            let connection = hyper::server::conn::http1::Builder::new()
+                .max_buf_size(16384)
+                .keep_alive(false)
+                .serve_connection(TokioIo::new(stream), TowerToHyperService::new(router))
+                .with_upgrades();
+            // It ends at the upgrade, so this never cuts a WebSocket. How it ended is nobody's business.
+            let _ = timeout(FIRST_LIMIT, connection).await;
+            drop(admitted);
+        });
+    }
+
+    /// Closes the mod's connection with 1001 and empties the queue, both within 5 seconds.
+    pub async fn stop(&self, tasks: Tasks) {
+        tasks.ticker.abort();
+        self.shared.stopping.send_replace(true);
+        self.shared.wake.notify_one();
+        let done = async {
+            self.shared.mods.closed().await;
+            // A panic has already ended the program, and there is nothing to add here.
+            let _ = tasks.sender.await;
+        };
+        if timeout(STOP_LIMIT, done).await.is_err() && !self.shared.lock().queue.is_empty() {
+            self.shared
+                .log
+                .line("Stopping with something still waiting. It is lost.");
+        }
+    }
+
+    /// The program: accepts until `stop` is done.
+    pub async fn run(
+        &self,
+        listener: TcpListener,
+        hub: impl Hub,
+        stop: impl Future<Output = ()>,
+    ) -> Result<(), &'static str> {
+        let mut tasks = self.start(hub);
+        tokio::pin!(stop);
+        loop {
+            let accept = async {
+                let admitted = self.admit().await;
+                (admitted, listener.accept().await)
+            };
+            tokio::select! {
+                _ = &mut stop => break,
+                _ = &mut tasks.sender => return Err("the sender ended"),
+                _ = &mut tasks.ticker => return Err("the tick ended"),
+                (admitted, accepted) = accept => match accepted {
+                    Ok((stream, _)) => self.serve(admitted, stream),
+                    Err(_) => {
+                        self.shared.log.line("Could not accept a connection.");
+                        sleep(Duration::from_secs(1)).await;
+                    }
+                },
+            }
+        }
+        drop(listener);
+        self.stop(tasks).await;
+        Ok(())
+    }
+}
+
+async fn upgrade(
+    Shares(shared): Shares<Arc<Shared>>,
+    headers: HeaderMap,
+    websocket: Result<WebSocketUpgrade, WebSocketUpgradeRejection>,
+) -> Response {
+    if headers.contains_key(header::ORIGIN) {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    let websocket = match websocket {
+        Ok(websocket) => websocket,
+        Err(rejection) => return rejection.into_response(),
+    };
+    // Given back when dropped, on every path.
+    let Ok(place) = shared.places.clone().try_acquire_owned() else {
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    };
+    let hello_by = Instant::now() + FIRST_LIMIT;
+    websocket
+        .read_buffer_size(8 * 1024)
+        .write_buffer_size(4 * 1024)
+        // Without a limit every unread pong waits in memory.
+        .max_write_buffer_size(64 * 1024)
+        .max_message_size(MAX_MESSAGE)
+        .max_frame_size(MAX_MESSAGE)
+        .on_upgrade(move |socket| connection(shared, socket, place, hello_by))
+}
+
+/// How the wait for a `hello` ended.
+enum First {
+    Good,
+    /// Close with this status.
+    Close(u16),
+    /// The other side closed or is gone.
+    Ended,
+}
+
+async fn connection(
+    shared: Arc<Shared>,
+    mut socket: WebSocket,
+    place: OwnedSemaphorePermit,
+    hello_by: Instant,
+) {
+    let mut stopping = shared.stopping.subscribe();
+    let first = loop {
+        tokio::select! {
+            _ = sleep_until(hello_by) => break First::Close(PROTOCOL_ERROR),
+            _ = until(&mut stopping, |stop| *stop) => break First::Close(GOING_AWAY),
+            frame = socket.recv() => match frame {
+                Some(Ok(Frame::Ping(_) | Frame::Pong(_))) => {}
+                Some(Ok(Frame::Text(text))) => break hello(&shared, text.as_str()),
+                Some(Ok(Frame::Binary(_))) => break First::Close(PROTOCOL_ERROR),
+                Some(Ok(Frame::Close(_))) => break First::Ended,
+                // A message over 64 KB among them.
+                Some(Err(_)) | None => return,
+            },
+        }
+    };
+    match first {
+        First::Good => {}
+        First::Close(status) => return close_and_drain(socket, Some(status)).await,
+        First::Ended => return close_and_drain(socket, None).await,
+    }
+    drop(place);
+
+    let _alive = shared.mods.subscribe();
+    let mut current = shared.current.subscribe();
+    let number = {
+        let mut inner = shared.lock();
+        let number = inner.state.hello(shared.now());
+        shared.current.send_replace(number);
+        number
+    };
+    shared.log.line("A mod connected.");
+
+    let mut ping = tokio::time::interval_at(Instant::now() + PING_EVERY, PING_EVERY);
+    let mut heard = Instant::now();
+    let close = loop {
+        // It waits for the socket, its timers and the signals only, never for the hub, so a ping is
+        // answered at once.
+        tokio::select! {
+            _ = until(&mut stopping, |stop| *stop) => break Some(GOING_AWAY),
+            _ = until(&mut current, |current| *current > number) => break Some(NORMAL),
+            _ = sleep_until(heard + SILENCE) => break None,
+            _ = ping.tick() => {
+                let sent = timeout(SEND_LIMIT, socket.send(Frame::Ping(Default::default()))).await;
+                if !matches!(sent, Ok(Ok(()))) {
+                    break None;
+                }
+            }
+            frame = socket.recv() => match frame {
+                Some(Ok(frame)) => {
+                    heard = Instant::now();
+                    receive(&shared, number, frame);
+                }
+                // The mod leaves by dropping the connection: that is normal.
+                Some(Err(_)) | None => break None,
+            },
+        }
+    };
+    {
+        let now = shared.now();
+        shared.lock().state.ended(number, now);
+    }
+    shared.log.line("The mod's connection ended.");
+    if close.is_some() {
+        close_and_drain(socket, close).await;
+    }
+}
+
+/// Like `wait_for`, without keeping its lock guard, which may not live across an `await`.
+async fn until<T>(receiver: &mut watch::Receiver<T>, wanted: impl FnMut(&T) -> bool) {
+    // It fails only when the sender is gone, and `Shared` holds it.
+    let _ = receiver.wait_for(wanted).await;
+}
+
+fn hello(shared: &Shared, text: &str) -> First {
+    if text.len() > MAX_HELLO {
+        return First::Close(PROTOCOL_ERROR);
+    }
+    // The error is dropped: it can quote the token.
+    match serde_json::from_str::<Message>(text) {
+        Ok(Message::Hello { v: 1, token, .. }) if shared.token.matches(&token) => First::Good,
+        Ok(Message::Hello { v: 1, .. }) => {
+            let now = shared.now();
+            if shared.lock().refused_token.allow("token", now) {
+                shared.log.line("A token was refused.");
+            }
+            First::Close(POLICY)
+        }
+        _ => First::Close(PROTOCOL_ERROR),
+    }
+}
+
+/// One frame from the mod after its `hello`.
+fn receive(shared: &Shared, number: u64, frame: Frame) {
+    const IGNORED: &str = "Ignored a message from the mod.";
+    let message = match frame {
+        Frame::Text(text) => serde_json::from_str::<Message>(text.as_str()).ok(),
+        Frame::Binary(_) => None,
+        // The library answers these itself.
+        Frame::Ping(_) | Frame::Pong(_) | Frame::Close(_) => return,
+    };
+    let now = shared.now();
+    let mut inner = shared.lock();
+    match message {
+        Some(Message::Snapshot { v: 1, data, .. }) => {
+            match inner.state.on_snapshot(number, now, data) {
+                Some(events) => shared.pass_on(&mut inner, events),
+                None => shared.ignore(&mut inner, IGNORED),
+            }
+        }
+        Some(Message::Event { v: 1, data, .. }) => match inner.state.alert(number, &data) {
+            Alert::PassOn(event) => shared.pass_on(&mut inner, [*event]),
+            Alert::Refused => shared.ignore(&mut inner, "Dropped an alert the hub cannot take."),
+            Alert::Repeated | Alert::Stale => {}
+        },
+        _ => shared.ignore(&mut inner, IGNORED),
+    }
+}
+
+/// Sends a close, when there is one to send, then reads and drops until the other side has closed. Without
+/// that the mod can see a lost connection and not the status. 5 seconds in all.
+async fn close_and_drain(mut socket: WebSocket, status: Option<u16>) {
+    let until = Instant::now() + CLOSE_LIMIT;
+    if let Some(code) = status {
+        let close = Frame::Close(Some(CloseFrame {
+            code,
+            reason: Default::default(),
+        }));
+        // A failed send changes nothing: the reading below still empties the pipe.
+        let _ = timeout_at(until, socket.send(close)).await;
+    }
+    while let Ok(Some(Ok(_))) = timeout_at(until, socket.recv()).await {}
+}

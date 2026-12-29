@@ -72,10 +72,12 @@ The mod decides when something needs the owner, and writes each alert to its log
 
 ## 3. Bridge
 
-- [ ] WebSocket server with a token check, `Origin` refusal and a size limit; it keeps the last snapshot
-- [ ] Forward alerts to `ninja-notify`, retry a failed one, and never send the same id twice
-- [ ] Report the game as gone when the mod has been silent for a set time, and resolve what it left open
-- [ ] A fake mod in the tests covers connect, drop, reconnect and nonsense messages
+- [x] WebSocket server with a token check, `Origin` refusal and a size limit; it keeps the last snapshot
+- [x] Forward alerts to `ninja-notify`, retry a failed one, and never send the same id twice
+- [x] Report the game as gone when the mod has been silent for a set time, and resolve what it left open
+- [x] A fake mod in the tests covers connect, drop, reconnect and nonsense messages
+
+Changed from the task's text, **Proposed**: the client is `hyper` itself and not `hyper-util`'s pooled one, so there is no pool, redirect or proxy code; `http-body-util` is not needed; `humantime` writes the times of the bridge's own events. See also the hub's 8 KB buffer in docs/DESIGN.md.
 
 ## 4. Set it up (the owner, no agent)
 

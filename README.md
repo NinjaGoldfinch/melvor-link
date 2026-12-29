@@ -2,7 +2,7 @@
 
 Sends what a Melvor Idle 2 character is doing to Discord: alerts as they happen (death, low food or ammo, idle, farming, ranching, a full bank) and a status when asked. The mod only reads the game. It never changes it.
 
-**Status:** early. The mod logs snapshots and alerts to `MelvorModLoader.log`. With a settings file it also connects to a bridge, sends it both and answers its status request. The bridge itself is not written yet. [docs/PLAN.md](docs/PLAN.md) has what comes next.
+**Status:** early. The mod logs snapshots and alerts to `MelvorModLoader.log`. With a settings file it also connects to a bridge, sends it both and answers its status request. The bridge passes alerts on and reports when the game has gone; status in Discord comes later. [docs/PLAN.md](docs/PLAN.md) has what comes next.
 
 ```text
 Melvor Idle 2 (PC)          bridge                     Discord
@@ -59,6 +59,40 @@ The mod reads `%APPDATA%\MelvorLink\settings.json` once, when it loads. Make the
 - `alerts` can be left out. [docs/DESIGN.md](docs/DESIGN.md#settings-file) lists every number with its range.
 
 The file is outside the game's folder, so the mod folder can be shared without the token. Without the file the mod only logs. Errors in it are written to `MelvorModLoader.log`.
+
+## Running the bridge
+
+It runs on the same server as `ninja-notify`, or on the PC to try it. It reads its settings from the environment only:
+
+| Variable | Value |
+|---|---|
+| `MELVOR_BRIDGE_TOKEN` | the mod's token, the same as `token` in the mod's settings |
+| `MELVOR_BRIDGE_NOTIFY_TOKEN` | the bridge's sender token for `ninja-notify` |
+| `MELVOR_BRIDGE_NOTIFY_URL` | `http://127.0.0.1:8490/v1/events`: `http://` to the same computer only |
+| `MELVOR_BRIDGE_LISTEN` | optional, `127.0.0.1:8790` |
+| `MELVOR_BRIDGE_GONE_SECONDS` | optional, 300: how long without a new snapshot until the game counts as gone |
+
+Tokens go in a file, never in a typed command: a command line shows in the process list and stays in the shell's history. First make the file empty and readable by its owner only, then put the values in with an editor:
+
+```sh
+(umask 077; touch bridge.env); chmod 600 bridge.env
+```
+
+```sh
+MELVOR_BRIDGE_TOKEN=example-token-not-real
+MELVOR_BRIDGE_NOTIFY_TOKEN=example-token-not-real
+MELVOR_BRIDGE_NOTIFY_URL=http://127.0.0.1:8490/v1/events
+```
+
+The tokens above are made up, and the bridge refuses that value. A token is 32 to 1024 letters, digits and `-._~+/=`, and the two must differ; `openssl rand -hex 32` makes one. Then:
+
+```sh
+cargo build --release -p melvor-bridge
+set -a; . ./bridge.env; set +a
+./target/release/melvor-bridge
+```
+
+A service manager can read the same file, as with systemd's `EnvironmentFile=`. `GET /healthz` answers with the version. When the bridge runs on a server, `address` in the mod's settings is the tunnel's `wss://` address. [docs/DESIGN.md](docs/DESIGN.md#the-bridge) has its limits.
 
 ## After a game update
 
