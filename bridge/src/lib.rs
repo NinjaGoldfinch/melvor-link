@@ -1,13 +1,56 @@
 //! The messages the mod and the bridge exchange. The examples in
 //! `contract/examples` are read by the tests of both sides.
+//!
+//! The decisions ([`event`], [`queue`], [`state`]) are plain code that takes the time as a value. [`server`],
+//! [`hub`] and `main.rs` are the thin parts around it.
+
+pub mod event;
+pub mod hub;
+pub mod log;
+pub mod queue;
+pub mod server;
+pub mod settings;
+pub mod state;
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use subtle::ConstantTimeEq;
 
-/// The mod's secret. Its `Debug` output does not show it.
-#[derive(Clone, PartialEq, Serialize, Deserialize)]
+pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+
+/// A secret. Its `Debug` output does not show it, and it has no `==`: [`Token::matches`] compares in
+/// constant time.
+///
+/// ```
+/// let a = melvor_bridge::Token::new("example-token-not-real");
+/// let b = a.clone();
+/// assert!(a.matches(&b));
+/// ```
+///
+/// ```compile_fail
+/// let a = melvor_bridge::Token::new("example-token-not-real");
+/// let b = a.clone();
+/// assert!(a == b);
+/// ```
+#[derive(Clone, Serialize, Deserialize)]
 #[serde(transparent)]
-pub struct Token(pub String);
+pub struct Token(String);
+
+impl Token {
+    pub fn new(text: impl Into<String>) -> Self {
+        Token(text.into())
+    }
+
+    /// Compares in constant time. A different length answers early, which is accepted.
+    pub fn matches(&self, other: &Token) -> bool {
+        self.0.as_bytes().ct_eq(other.0.as_bytes()).into()
+    }
+
+    /// The text of an `Authorization` header.
+    pub(crate) fn bearer(&self) -> String {
+        format!("Bearer {}", self.0)
+    }
+}
 
 impl std::fmt::Debug for Token {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -15,7 +58,7 @@ impl std::fmt::Debug for Token {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "lowercase")]
 pub enum Message {
     /// Always the mod's first message on a connection.
@@ -34,7 +77,7 @@ pub enum Message {
         sent_at: String,
         data: Value,
     },
-    /// `data` is a ninja-contract v1 event, passed to the hub unchanged.
+    /// `data` is a ninja-contract v1 event. The bridge builds the hub's event from it (see [`event`]).
     Event {
         v: u32,
         id: String,

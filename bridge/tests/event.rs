@@ -1,0 +1,165 @@
+mod common;
+
+use common::{alert, example, has_null};
+use melvor_bridge::event::{HubEvent, loggable_kind};
+use serde_json::{Value, json};
+
+fn built(data: &Value) -> Value {
+    serde_json::to_value(HubEvent::from_mod(data).expect("refused")).unwrap()
+}
+
+#[test]
+fn every_example_comes_out_without_a_null() {
+    let folder = concat!(env!("CARGO_MANIFEST_DIR"), "/../contract/examples");
+    let mut seen = 0;
+    for entry in std::fs::read_dir(folder).unwrap() {
+        let text = std::fs::read_to_string(entry.unwrap().path()).unwrap();
+        let message: Value = serde_json::from_str(&text).unwrap();
+        if message["type"] != "event" {
+            continue;
+        }
+        let event = built(&message["data"]);
+        assert!(!has_null(&event));
+        for key in [
+            "v",
+            "id",
+            "service",
+            "kind",
+            "severity",
+            "title",
+            "fields",
+            "occurred_at",
+        ] {
+            assert!(event.get(key).is_some(), "{key}");
+        }
+        seen += 1;
+    }
+    assert_eq!(seen, 3);
+}
+
+#[test]
+fn a_death() {
+    assert_eq!(
+        built(&example("death-event.json")["data"]),
+        json!({
+            "v": 1,
+            "id": "a1b2:death:4",
+            "service": "melvor-idle-2",
+            "kind": "combat.death",
+            "severity": "error",
+            "title": "Died, lost 1 MelvorBase:ExampleHelmet",
+            "fields": {
+                "character": "ExampleCharacter",
+                "item_id": "MelvorBase:ExampleHelmet",
+                "quantity": 1
+            },
+            "occurred_at": "2026-12-29T08:10:00+13:00"
+        })
+    );
+}
+
+#[test]
+fn food_that_is_no_longer_low() {
+    assert_eq!(
+        built(&example("food-resolved-event.json")["data"]),
+        json!({
+            "v": 1,
+            "id": "a1b2:food:3",
+            "service": "melvor-idle-2",
+            "kind": "combat.food_low",
+            "severity": "error",
+            "state": "resolved",
+            "dedupe_key": "melvor-idle-2:ExampleCharacter:food",
+            "title": "Food is no longer low",
+            "fields": {
+                "character": "ExampleCharacter",
+                "item_id": "MelvorBase:ExampleFood",
+                "quantity": 500
+            },
+            "occurred_at": "2026-12-29T07:02:00+13:00"
+        })
+    );
+}
+
+#[test]
+fn an_open_one_with_a_key_expires_and_other_keys_are_not_copied() {
+    let mut data = alert("a:food:1", "food", "open");
+    for key in ["body", "quote", "url", "needs_action"] {
+        data[key] = json!("x");
+    }
+    data["expires_in_seconds"] = json!(1);
+    let event = built(&data);
+    assert_eq!(event["expires_in_seconds"], 604800);
+    assert_eq!(event.as_object().unwrap().len(), 11);
+
+    // A key and no state is open, as the hub reads it.
+    data.as_object_mut().unwrap().remove("state");
+    assert_eq!(built(&data)["expires_in_seconds"], 604800);
+
+    data["dedupe_key"] = Value::Null;
+    assert!(built(&data).get("expires_in_seconds").is_none());
+}
+
+#[test]
+fn a_missing_or_wrong_key_refuses_the_event() {
+    let good = alert("a:food:1", "food", "open");
+    for key in [
+        "v",
+        "id",
+        "service",
+        "kind",
+        "severity",
+        "title",
+        "fields",
+        "occurred_at",
+    ] {
+        for value in [None, Some(Value::Null), Some(json!(2))] {
+            let mut data = good.clone();
+            match value {
+                Some(value) => data[key] = value,
+                None => {
+                    data.as_object_mut().unwrap().remove(key);
+                }
+            }
+            assert!(HubEvent::from_mod(&data).is_none(), "{key}: {data}");
+        }
+    }
+    let long = "a".repeat(201);
+    for (key, value) in [
+        ("id", json!(long)),
+        ("id", json!("")),
+        ("service", json!("melvor-idle-3")),
+        ("state", json!("closed")),
+        ("state", json!(1)),
+        ("dedupe_key", json!(1)),
+        ("dedupe_key", json!("other:food")),
+        ("dedupe_key", json!(format!("melvor-idle-2:{long}"))),
+        ("dedupe_key", json!("melvor-idle-2:game")),
+        ("fields", json!([])),
+        ("fields", json!({ "a": [null] })),
+        ("fields", json!({ "a": { "b": null } })),
+    ] {
+        let mut data = good.clone();
+        data[key] = value;
+        assert!(HubEvent::from_mod(&data).is_none(), "{key}: {data}");
+    }
+    assert!(HubEvent::from_mod(&json!("text")).is_none());
+}
+
+#[test]
+fn only_something_shaped_like_a_kind_is_logged() {
+    for good in ["combat.food_low", "game.gone", "a.b.c"] {
+        assert_eq!(loggable_kind(good), good);
+    }
+    let long = format!("combat.{}", "a".repeat(40));
+    for bad in [
+        "abcdefghijklmnopqrstuvwxyzabcdefgh",
+        "combat.",
+        "Combat.food",
+        "combat.food low",
+        "a.1",
+        &long,
+    ] {
+        assert_eq!(loggable_kind(bad), "other", "{bad}");
+    }
+}

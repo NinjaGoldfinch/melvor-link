@@ -1,0 +1,693 @@
+//! A fake mod that speaks real WebSocket through `tokio::io::duplex`, and a fake hub behind the trait.
+//! Time is paused: it moves only when every task waits.
+
+mod common;
+
+use common::{CHARACTER, MOD_TOKEN, NOTIFY_TOKEN, alert, example, snapshot};
+use futures_util::{SinkExt, StreamExt};
+use melvor_bridge::Token;
+use melvor_bridge::hub::Hub;
+use melvor_bridge::log::Log;
+use melvor_bridge::queue::Answer;
+use melvor_bridge::server::{Bridge, Tasks};
+use serde_json::{Value, json};
+use std::collections::VecDeque;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+use tokio::io::{AsyncReadExt, AsyncWriteExt, DuplexStream, duplex};
+use tokio::time::{Instant, sleep, timeout};
+use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+use tokio_tungstenite::tungstenite::{Error, Message};
+use tokio_tungstenite::{WebSocketStream, client_async};
+
+type Mod = WebSocketStream<DuplexStream>;
+
+const PIPE: usize = 64 * 1024;
+/// In made-up time. The one-second tick keeps the clock moving, so a wait without a limit would never end.
+const WAIT: Duration = Duration::from_secs(30);
+const WRONG_TOKEN: &str = "made-up-wrong-token-2222222222222222222";
+
+/// What the fake hub does with the next post.
+#[derive(Clone, Copy)]
+enum Reply {
+    Status(u16),
+    Never,
+}
+
+#[derive(Clone, Default)]
+struct FakeHub {
+    posts: Arc<Mutex<Vec<(Instant, Value)>>>,
+    replies: Arc<Mutex<VecDeque<Reply>>>,
+}
+
+impl Hub for FakeHub {
+    async fn post(&self, body: Vec<u8>) -> Answer {
+        let event = serde_json::from_slice(&body).unwrap();
+        self.posts.lock().unwrap().push((Instant::now(), event));
+        let reply = self.replies.lock().unwrap().pop_front();
+        match reply.unwrap_or(Reply::Status(202)) {
+            Reply::Status(status) => Answer::Status {
+                status,
+                retry_after: None,
+            },
+            Reply::Never => std::future::pending().await,
+        }
+    }
+}
+
+struct Rig {
+    bridge: Bridge,
+    tasks: Option<Tasks>,
+    hub: FakeHub,
+    lines: Arc<Mutex<Vec<String>>>,
+}
+
+/// Every test ends by looking through the log and what the hub got.
+impl Drop for Rig {
+    fn drop(&mut self) {
+        if std::thread::panicking() {
+            return;
+        }
+        let lines = self.lines.lock().unwrap().join("\n");
+        for secret in [
+            MOD_TOKEN,
+            NOTIFY_TOKEN,
+            WRONG_TOKEN,
+            CHARACTER,
+            "ExampleFood",
+            "nonsense",
+        ] {
+            assert!(!lines.contains(secret), "{secret} is in the log:\n{lines}");
+        }
+        for (_, event) in self.hub.posts.lock().unwrap().iter() {
+            let event = event.to_string();
+            assert!(!event.contains(MOD_TOKEN) && !event.contains(NOTIFY_TOKEN));
+        }
+    }
+}
+
+impl Rig {
+    fn new() -> Rig {
+        let lines = Arc::new(Mutex::new(Vec::new()));
+        let collect = lines.clone();
+        let log = Log::to(move |line| collect.lock().unwrap().push(line.to_owned()));
+        let bridge = Bridge::new(
+            Token::new(MOD_TOKEN),
+            Duration::from_secs(300),
+            Duration::from_secs(1_798_507_200),
+            log,
+        );
+        let hub = FakeHub::default();
+        let tasks = Some(bridge.start(hub.clone()));
+        Rig {
+            bridge,
+            tasks,
+            hub,
+            lines,
+        }
+    }
+
+    /// A raw connection, as cloudflared would open it.
+    async fn open(&self, pipe: usize) -> DuplexStream {
+        let (near, far) = duplex(pipe);
+        let admitted = timeout(WAIT, self.bridge.admit());
+        let admitted = admitted.await.expect("no room in the HTTP part");
+        self.bridge.serve(admitted, far);
+        near
+    }
+
+    async fn websocket(&self, pipe: usize) -> Mod {
+        let stream = self.open(pipe).await;
+        let upgraded = timeout(WAIT, client_async("ws://bridge.test/", stream)).await;
+        upgraded.expect("no answer").expect("no upgrade").0
+    }
+
+    async fn status(&self, origin: Option<&str>) -> u16 {
+        let mut request = "ws://bridge.test/".into_client_request().unwrap();
+        if let Some(origin) = origin {
+            request
+                .headers_mut()
+                .insert("origin", origin.parse().unwrap());
+        }
+        let stream = self.open(PIPE).await;
+        let answer = timeout(WAIT, client_async(request, stream)).await;
+        match answer.expect("no answer") {
+            Ok(_) => 101,
+            Err(Error::Http(response)) => response.status().as_u16(),
+            Err(error) => panic!("{error}"),
+        }
+    }
+
+    async fn connect(&self) -> Mod {
+        let mut mod_ = self.websocket(PIPE).await;
+        send(&mut mod_, hello(MOD_TOKEN)).await;
+        settle().await;
+        mod_
+    }
+
+    fn posts(&self) -> Vec<Value> {
+        let posts = self.hub.posts.lock().unwrap();
+        posts.iter().map(|(_, event)| event.clone()).collect()
+    }
+
+    fn times(&self) -> Vec<Instant> {
+        self.hub.posts.lock().unwrap().iter().map(|p| p.0).collect()
+    }
+
+    fn titles(&self) -> Vec<String> {
+        let posts = self.posts();
+        posts
+            .iter()
+            .map(|e| e["title"].as_str().unwrap().to_owned())
+            .collect()
+    }
+
+    fn count(&self, line: &str) -> usize {
+        let lines = self.lines.lock().unwrap();
+        lines.iter().filter(|l| l.contains(line)).count()
+    }
+
+    fn reply(&self, reply: Reply) {
+        self.hub.replies.lock().unwrap().push_back(reply);
+    }
+}
+
+/// Lets every task do what it can.
+async fn settle() {
+    sleep(Duration::from_millis(10)).await;
+}
+
+fn hello(token: &str) -> Value {
+    let mut hello = example("hello.json");
+    hello["token"] = json!(token);
+    hello
+}
+
+fn event(data: Value) -> Value {
+    let mut message = example("food-low-event.json");
+    message["data"] = data;
+    message
+}
+
+fn snapshot_message(data: Value) -> Value {
+    let mut message = example("snapshot.json");
+    message["data"] = data;
+    message
+}
+
+fn food(id: &str) -> Value {
+    event(alert(id, "food", "open"))
+}
+
+async fn send(mod_: &mut Mod, message: Value) {
+    let text = Message::text(message.to_string());
+    mod_.send(text).await.unwrap();
+}
+
+/// The status of the close that the bridge sends.
+async fn closed(mod_: &mut Mod) -> u16 {
+    let read = async {
+        loop {
+            match mod_.next().await {
+                Some(Ok(Message::Close(Some(frame)))) => return u16::from(frame.code),
+                Some(Ok(_)) => {}
+                other => panic!("no close: {other:?}"),
+            }
+        }
+    };
+    let status = timeout(Duration::from_secs(60), read)
+        .await
+        .expect("not closed");
+    // Answers the close, as a real client does.
+    let _ = timeout(Duration::from_secs(1), mod_.next()).await;
+    status
+}
+
+/// Waits until the connection is over, however it ends.
+async fn over(mod_: &mut Mod) {
+    let read = async { while let Some(Ok(_)) = mod_.next().await {} };
+    timeout(Duration::from_secs(120), read)
+        .await
+        .expect("still open");
+}
+
+/// Stays connected for a while, as the mod does: it pings, and reads what comes.
+async fn stay(mod_: &mut Mod, seconds: u64) {
+    let until = Instant::now() + Duration::from_secs(seconds);
+    while Instant::now() < until {
+        mod_.send(Message::Ping(Default::default())).await.unwrap();
+        let step = (until - Instant::now()).min(Duration::from_secs(10));
+        let read = async { while let Some(Ok(_)) = mod_.next().await {} };
+        assert!(timeout(step, read).await.is_err(), "the connection ended");
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_right_token() {
+    let rig = Rig::new();
+    let mut mod_ = rig.connect().await;
+    send(&mut mod_, food("a:food:1")).await;
+    settle().await;
+    assert_eq!(rig.posts()[0]["id"], "a:food:1");
+    assert_eq!(rig.count("A mod connected."), 1);
+    assert_eq!(rig.count("Passed on combat.food_low (open)."), 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_wrong_token_is_told_even_when_more_was_sent() {
+    let rig = Rig::new();
+    let mut intruder = rig.websocket(256).await;
+    send(&mut intruder, hello(WRONG_TOKEN)).await;
+    for number in 0..50 {
+        send(&mut intruder, food(&format!("nonsense:{number}"))).await;
+    }
+    assert_eq!(closed(&mut intruder).await, 1008);
+    let mut again = rig.websocket(PIPE).await;
+    send(&mut again, hello(WRONG_TOKEN)).await;
+    assert_eq!(closed(&mut again).await, 1008);
+    assert!(rig.posts().is_empty());
+    assert_eq!(rig.count("A token was refused."), 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn without_the_token_nothing_changes() {
+    let rig = Rig::new();
+    let mut mod_ = rig.connect().await;
+    send(&mut mod_, snapshot_message(snapshot("t1"))).await;
+    settle().await;
+    let started = Instant::now();
+    stay(&mut mod_, 100).await;
+    let kept = rig.bridge.snapshot().unwrap().0;
+
+    let firsts = [
+        hello(WRONG_TOKEN),
+        food("nonsense:1"),
+        snapshot_message(snapshot("t2")),
+    ];
+    for first in firsts {
+        let mut intruder = rig.websocket(PIPE).await;
+        send(&mut intruder, first).await;
+        // The bridge may have closed already.
+        for message in [food("nonsense:2"), snapshot_message(snapshot("t3"))] {
+            let _ = intruder.send(Message::text(message.to_string())).await;
+        }
+        over(&mut intruder).await;
+    }
+    assert_eq!(rig.titles(), ["Melvor Idle 2 is running again"]);
+    assert_eq!(rig.bridge.snapshot().unwrap().0, kept);
+
+    send(&mut mod_, food("a:food:1")).await;
+    settle().await;
+    assert_eq!(rig.posts().len(), 2);
+    stay(&mut mod_, 220).await;
+    let gone = rig.times()[2] - started;
+    assert_eq!(rig.titles()[2], "Melvor Idle 2 has stopped");
+    assert!((299..=301).contains(&gone.as_secs()), "{gone:?}");
+
+    // Nor does it put off the time without a connection.
+    drop(mod_);
+    let dropped = Instant::now();
+    sleep(Duration::from_secs(200)).await;
+    let mut intruder = rig.websocket(PIPE).await;
+    send(&mut intruder, hello(WRONG_TOKEN)).await;
+    over(&mut intruder).await;
+    sleep(Duration::from_secs(150)).await;
+    assert_eq!(rig.titles()[3], "The game is gone");
+    assert!((299..=302).contains(&(rig.times()[3] - dropped).as_secs()));
+}
+
+#[tokio::test(start_paused = true)]
+async fn no_hello_in_time() {
+    let rig = Rig::new();
+    let mut quiet = rig.websocket(PIPE).await;
+    let started = Instant::now();
+    assert_eq!(closed(&mut quiet).await, 1002);
+    assert_eq!(started.elapsed().as_secs(), 10);
+
+    // Pings do not move the deadline.
+    let mut pinging = rig.websocket(PIPE).await;
+    let started = Instant::now();
+    let status = loop {
+        pinging
+            .send(Message::Ping(Default::default()))
+            .await
+            .unwrap();
+        match timeout(Duration::from_secs(1), pinging.next()).await {
+            Ok(Some(Ok(Message::Close(Some(frame))))) => break u16::from(frame.code),
+            Ok(_) => sleep(Duration::from_secs(1)).await,
+            Err(_) => {}
+        }
+    };
+    assert_eq!(status, 1002);
+    assert!((10..=12).contains(&started.elapsed().as_secs()));
+}
+
+#[tokio::test(start_paused = true)]
+async fn something_else_first() {
+    let rig = Rig::new();
+    let mut version = hello(MOD_TOKEN);
+    version["v"] = json!(2);
+    let mut long = hello(MOD_TOKEN);
+    long["session"] = json!("a".repeat(4 * 1024));
+    let firsts = [
+        Message::text(food("nonsense:1").to_string()),
+        Message::text(snapshot_message(Value::Null).to_string()),
+        Message::binary(hello(MOD_TOKEN).to_string().into_bytes()),
+        Message::text("{ nonsense"),
+        Message::text(version.to_string()),
+        Message::text(long.to_string()),
+    ];
+    for first in firsts {
+        let mut client = rig.websocket(PIPE).await;
+        client.send(first).await.unwrap();
+        assert_eq!(closed(&mut client).await, 1002);
+    }
+    assert!(rig.posts().is_empty());
+    assert_eq!(rig.count("A mod connected."), 0);
+}
+
+#[tokio::test(start_paused = true)]
+async fn over_64_kb_before_the_hello() {
+    let rig = Rig::new();
+    let mut client = rig.websocket(PIPE).await;
+    let _ = client.send(Message::text("a".repeat(65 * 1024))).await;
+    let started = Instant::now();
+    over(&mut client).await;
+    assert!(started.elapsed() < Duration::from_secs(5));
+}
+
+#[tokio::test(start_paused = true)]
+async fn http_before_the_upgrade() {
+    let rig = Rig::new();
+    for origin in ["http://example.com", "null", ""] {
+        assert_eq!(rig.status(Some(origin)).await, 403);
+    }
+    assert_eq!(rig.status(None).await, 101);
+
+    let get = async |path: &str| {
+        let mut stream = rig.open(PIPE).await;
+        let request = format!("GET {path} HTTP/1.1\r\nHost: bridge.test\r\n\r\n");
+        stream.write_all(request.as_bytes()).await.unwrap();
+        let mut answer = String::new();
+        let read = stream.read_to_string(&mut answer);
+        timeout(WAIT, read).await.expect("not closed").unwrap();
+        answer
+    };
+    let health = get("/healthz").await;
+    assert!(health.starts_with("HTTP/1.1 200"));
+    assert!(health.ends_with(&format!("\r\n\r\n{}", env!("CARGO_PKG_VERSION"))));
+    assert!(health.to_ascii_lowercase().contains("connection: close"));
+    for path in ["/snapshot", "/status", "/healthz/x"] {
+        assert!(get(path).await.starts_with("HTTP/1.1 404"), "{path}");
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn slow_headers_are_cut_and_64_fill_the_http_part() {
+    let rig = Rig::new();
+    let mut slow = Vec::new();
+    for _ in 0..64 {
+        let mut stream = rig.open(PIPE).await;
+        stream.write_all(b"GET / HTTP/1.1\r\n").await.unwrap();
+        slow.push(stream);
+    }
+    let started = Instant::now();
+    // The next one waits for room.
+    assert_eq!(rig.status(None).await, 101);
+    assert_eq!(started.elapsed().as_secs(), 10);
+    for mut stream in slow {
+        let mut rest = Vec::new();
+        let read = stream.read_to_end(&mut rest);
+        timeout(Duration::from_secs(1), read)
+            .await
+            .unwrap()
+            .unwrap();
+    }
+
+    // Dropped during the HTTP part: the room comes back at once.
+    for _ in 0..80 {
+        let mut stream = rig.open(PIPE).await;
+        stream.write_all(b"GET / HTTP/1.1\r\n").await.unwrap();
+    }
+    let started = Instant::now();
+    drop(rig.connect().await);
+    assert!(started.elapsed() < Duration::from_secs(1));
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_17th_waiting_connection_and_places_that_come_back() {
+    let rig = Rig::new();
+    let mut waiting = Vec::new();
+    for _ in 0..16 {
+        waiting.push(rig.websocket(PIPE).await);
+    }
+    assert_eq!(rig.status(None).await, 503);
+    // Too slow.
+    for client in &mut waiting {
+        assert_eq!(closed(client).await, 1002);
+    }
+    drop(waiting);
+    settle().await;
+
+    for _ in 0..20 {
+        // A good hello and then a drop, a wrong token, something else first, and a drop right after the upgrade.
+        rig.connect().await;
+        for first in [hello(WRONG_TOKEN), food("nonsense:1")] {
+            let mut client = rig.websocket(PIPE).await;
+            send(&mut client, first).await;
+            over(&mut client).await;
+        }
+        drop(rig.websocket(PIPE).await);
+        settle().await;
+    }
+    let mut waiting = Vec::new();
+    for _ in 0..16 {
+        waiting.push(rig.websocket(PIPE).await);
+    }
+    assert_eq!(rig.status(None).await, 503);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_good_hello_gives_the_place_back_at_once() {
+    let rig = Rig::new();
+    let mut mod_ = rig.connect().await;
+    let mut waiting = Vec::new();
+    for _ in 0..16 {
+        waiting.push(rig.websocket(PIPE).await);
+    }
+    assert_eq!(rig.status(None).await, 503);
+    send(&mut mod_, food("a:food:1")).await;
+    settle().await;
+    assert_eq!(rig.posts().len(), 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_second_mod_replaces_the_first() {
+    let rig = Rig::new();
+    let mut first = rig.connect().await;
+    let mut second = rig.connect().await;
+    assert_eq!(closed(&mut first).await, 1000);
+    send(&mut second, food("a:food:1")).await;
+    settle().await;
+    assert_eq!(rig.posts().len(), 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn connect_drop_reconnect() {
+    let rig = Rig::new();
+    let mut first = rig.connect().await;
+    send(&mut first, food("a:food:1")).await;
+    settle().await;
+    drop(first);
+    settle().await;
+    assert_eq!(rig.count("The mod's connection ended."), 1);
+
+    let mut second = rig.connect().await;
+    send(&mut second, food("a:food:1")).await;
+    send(&mut second, event(alert("a:bank:2", "bank", "open"))).await;
+    settle().await;
+    let ids: Vec<Value> = rig.posts().iter().map(|e| e["id"].clone()).collect();
+    assert_eq!(ids, ["a:food:1", "a:bank:2"]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn nonsense_after_hello_is_survived() {
+    let rig = Rig::new();
+    let mut mod_ = rig.connect().await;
+    let mut unknown = food("nonsense:1");
+    unknown["type"] = json!("nonsense");
+    let mut version = food("nonsense:2");
+    version["v"] = json!(2);
+    let response = example("status-response.json");
+    for text in [
+        "{ nonsense".to_owned(),
+        unknown.to_string(),
+        version.to_string(),
+        hello(MOD_TOKEN).to_string(),
+        response.to_string(),
+        snapshot_message(json!({ "nonsense": 1 })).to_string(),
+    ] {
+        mod_.send(Message::text(text)).await.unwrap();
+    }
+    let binary = food("nonsense:3").to_string().into_bytes();
+    mod_.send(Message::binary(binary)).await.unwrap();
+
+    for (key, value) in [
+        ("service", json!("nonsense")),
+        ("dedupe_key", json!("nonsense:food")),
+        ("dedupe_key", json!(1)),
+        ("state", json!(1)),
+        ("id", json!("a".repeat(201))),
+        (
+            "dedupe_key",
+            json!(format!("melvor-idle-2:{}", "a".repeat(200))),
+        ),
+        ("dedupe_key", json!("melvor-idle-2:game")),
+        ("title", Value::Null),
+    ] {
+        let mut data = alert("nonsense:4", "food", "open");
+        data[key] = value;
+        send(&mut mod_, event(data)).await;
+    }
+    settle().await;
+    assert!(rig.posts().is_empty());
+    assert_eq!(rig.count("Ignored a message from the mod."), 1);
+    assert_eq!(rig.count("Dropped an alert"), 1);
+
+    send(&mut mod_, food("a:food:1")).await;
+    settle().await;
+    assert_eq!(rig.posts().len(), 1);
+
+    let _ = mod_.send(Message::text("a".repeat(65 * 1024))).await;
+    over(&mut mod_).await;
+    assert_eq!(rig.count("The mod's connection ended."), 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn pings_are_answered_at_once() {
+    let rig = Rig::new();
+    let pong = async |client: &mut Mod| {
+        client
+            .send(Message::Ping(Default::default()))
+            .await
+            .unwrap();
+        let read = async { while !matches!(client.next().await, Some(Ok(Message::Pong(_)))) {} };
+        timeout(Duration::from_secs(1), read)
+            .await
+            .expect("no pong");
+    };
+    let mut mod_ = rig.websocket(PIPE).await;
+    pong(&mut mod_).await;
+    send(&mut mod_, hello(MOD_TOKEN)).await;
+    pong(&mut mod_).await;
+    rig.reply(Reply::Never);
+    send(&mut mod_, food("a:food:1")).await;
+    settle().await;
+    pong(&mut mod_).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn unread_pongs_do_not_pile_up() {
+    let rig = Rig::new();
+    let mut client = rig.websocket(1024).await;
+    for _ in 0..20_000 {
+        let ping = Message::Ping(vec![0; 125].into());
+        client.send(ping).await.unwrap();
+    }
+    let mut pongs = 0;
+    while let Ok(Some(Ok(message))) = timeout(Duration::from_secs(1), client.next()).await {
+        pongs += u32::from(matches!(message, Message::Pong(_)));
+    }
+    assert!(pongs < 2000, "{pongs}");
+}
+
+#[tokio::test(start_paused = true)]
+async fn sixty_seconds_of_silence_end_it() {
+    let rig = Rig::new();
+    let mut mod_ = rig.connect().await;
+    sleep(Duration::from_secs(59)).await;
+    assert_eq!(rig.count("The mod's connection ended."), 0);
+    sleep(Duration::from_secs(2)).await;
+    assert_eq!(rig.count("The mod's connection ended."), 1);
+    over(&mut mod_).await;
+
+    // The bridge pings, and the answers are enough.
+    let mut mod_ = rig.connect().await;
+    let mut pings = 0;
+    let read = async {
+        while let Some(Ok(message)) = mod_.next().await {
+            pings += u32::from(matches!(message, Message::Ping(_)));
+        }
+    };
+    assert!(timeout(Duration::from_secs(205), read).await.is_err());
+    assert_eq!(pings, 10);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_failed_post_is_tried_again_with_the_same_id() {
+    let rig = Rig::new();
+    rig.reply(Reply::Status(500));
+    rig.reply(Reply::Never);
+    let mut mod_ = rig.connect().await;
+    send(&mut mod_, food("a:food:1")).await;
+    stay(&mut mod_, 30).await;
+    let posts = rig.posts();
+    assert_eq!(posts.len(), 3);
+    assert!(posts.iter().all(|event| event["id"] == "a:food:1"));
+    let times = rig.times();
+    assert_eq!((times[1] - times[0]).as_secs(), 2);
+    // 10 seconds without an answer, then a pause of 4.
+    assert_eq!((times[2] - times[1]).as_secs(), 14);
+    assert_eq!(rig.count("The hub takes alerts again."), 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_thirty_second_check_after_reconnecting() {
+    let rig = Rig::new();
+    let mut first = rig.connect().await;
+    send(&mut first, food("a:food:1")).await;
+    send(&mut first, event(alert("a:bank:2", "bank", "open"))).await;
+    settle().await;
+    drop(first);
+    let mut second = rig.connect().await;
+    send(&mut second, food("a:food:1")).await;
+    stay(&mut second, 60).await;
+    assert_eq!(rig.posts().len(), 3);
+    assert_eq!(rig.titles()[2], "No longer reported");
+    assert!(
+        rig.posts()[2]["dedupe_key"]
+            .as_str()
+            .unwrap()
+            .ends_with(":bank")
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn stopping_closes_with_1001_and_empties_the_queue() {
+    let mut rig = Rig::new();
+    let mut mod_ = rig.connect().await;
+    send(&mut mod_, food("a:food:1")).await;
+    send(&mut mod_, event(alert("a:bank:2", "bank", "open"))).await;
+    settle().await;
+    let started = Instant::now();
+    let tasks = rig.tasks.take().unwrap();
+    let (status, ()) = tokio::join!(closed(&mut mod_), rig.bridge.stop(tasks));
+    assert_eq!(status, 1001);
+    assert_eq!(rig.posts().len(), 2);
+    assert!(started.elapsed() < Duration::from_secs(5));
+    assert_eq!(rig.count("It is lost."), 0);
+}
+
+#[tokio::test(start_paused = true)]
+async fn stopping_waits_5_seconds_for_a_hub_that_does_not_answer() {
+    let mut rig = Rig::new();
+    rig.reply(Reply::Never);
+    let mut mod_ = rig.connect().await;
+    send(&mut mod_, food("a:food:1")).await;
+    settle().await;
+    let started = Instant::now();
+    let tasks = rig.tasks.take().unwrap();
+    let (_, ()) = tokio::join!(closed(&mut mod_), rig.bridge.stop(tasks));
+    assert_eq!(started.elapsed().as_secs(), 5);
+    assert_eq!(rig.count("It is lost."), 1);
+}

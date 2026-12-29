@@ -107,9 +107,76 @@ Accepted limits:
 - The bridge can get the same `data.id` twice, or a "resolved" for an alert it never saw open.
 - While the bridge refuses the token, each attempt still sends what waits, so deaths and "resolved" alerts from that time are lost. Open ones are repeated.
 
+## The bridge
+
+**Proposed.** One program on a server, behind a Cloudflare Tunnel. It listens on loopback, so anyone on the internet can open a connection to it. It only keeps what it has in memory and writes no file.
+
+### Settings
+
+From the environment only. A missing or wrong value stops the start, with an error that names the variable and never its value.
+
+| Variable | What it is |
+|---|---|
+| `MELVOR_BRIDGE_TOKEN` | Required. The mod's token |
+| `MELVOR_BRIDGE_NOTIFY_TOKEN` | Required. The bridge's sender token for `ninja-notify`. Not the same as the mod's |
+| `MELVOR_BRIDGE_NOTIFY_URL` | Required, such as `http://127.0.0.1:8490/v1/events`. Only `http://` to a loopback IP address, so no token crosses a network and the bridge needs no TLS library |
+| `MELVOR_BRIDGE_LISTEN` | Default `127.0.0.1:8790`. Loopback only |
+| `MELVOR_BRIDGE_GONE_SECONDS` | Default 300, from 120 to 86400. The mod can pause 60 seconds between attempts |
+
+A token is 32 to 1024 letters, digits and `-._~+/=`, and not the made-up one of the examples.
+
+### Connections
+
+- The WebSocket is at `/`. `GET /healthz` gives the version. There is no other route, and nothing over HTTP shows the snapshot.
+- An `Origin` header gets 403. 16 connections may be without a good `hello`; the next gets 503.
+- The HTTP part has 10 seconds, at most 16 KB of headers and no keep-alive, and at most 64 connections are in it. More wait in the system's queue.
+- The `hello` (`v` 1, text, at most 4 KB) must come within 10 seconds of the upgrade. Anything else, or too slow, is closed with 1002; a wrong token with 1008; a replaced mod with 1000; a stopping bridge with 1001. After a close the bridge reads and drops for at most 5 seconds.
+- A message or frame over 64 KB ends the connection. At most 64 KB waits to be written.
+- The bridge answers pings, sends one every 20 seconds and ends a connection on which nothing has arrived for 60.
+- After `hello`, what it cannot use is ignored, with a log line at most once a minute that repeats nothing of it. It sends no `request` yet.
+
+### What it sends to the hub
+
+For each alert it builds a new event with `v`, `id`, `service`, `kind`, `severity`, `state`, `dedupe_key`, `title`, `fields` and `occurred_at`, leaving nulls out. An open one with a `dedupe_key` gets `expires_in_seconds` 604800. An alert is dropped when a required key is missing or of the wrong type, `service` is not `melvor-idle-2`, `id` or `dedupe_key` is over 200 characters, `dedupe_key` does not start with `melvor-idle-2:` or is `melvor-idle-2:game`, or `fields` holds a list or an object.
+
+- One event at a time, in order. 256 may wait; a newer one with the same `dedupe_key` replaces a waiting one, and past 256 the oldest is dropped.
+- Each attempt has a connection of its own, follows no redirect and uses no proxy. Only the status and `Retry-After` of the answer are read. The limit was to be 4 KB of the answer, but the smallest read buffer of hyper is 8 KB, so up to that can reach memory.
+- 10 seconds for each attempt. 202 is done. 400 and 413 are dropped. Anything else is tried again with the same id, after 2, 4, 8 and so on to 60 seconds; 429 uses `Retry-After`, up to 60; 401 and 403 wait 60.
+- A log line shows `kind` only when it has the shape of one (words joined by dots, at most 40 characters).
+
+Read in `ninja-notify`'s code (commit 5bbcad2), not assumed:
+
+- It refuses null in `state`, `dedupe_key` and the values of `fields`. It answers 202 with `duplicate` true for a `service` and `id` it has, and drops that event whole.
+- It takes `occurred_at` as `2026-12-29T01:25:00.000Z`, and an empty `fields`.
+- `id`, `title` and `dedupe_key` are 1 to 200 characters; `kind` at most 100; at most 25 fields, each a string, a number or a boolean; a field whose name ends in `_at` holds an RFC 3339 time. It ignores top-level keys it does not know, so copying only the listed keys is what keeps `body`, `quote`, `url` and `needs_action` out.
+- It checks in this order: size (413), token (401), rate (429), contract (400), service (403). The rate is a burst of 120, then 2 a second.
+- An incident is one `service` and `dedupe_key`. An id it has seen changes nothing, not even the expiry. A `resolved` with nothing open is stored; it pushes nothing to ntfy or to a Discord route of mode `incident` or `ticket`, but a route of mode `post` posts it.
+
+### The same alert, and a game that goes
+
+- The last 1024 ids from the mod are remembered, and those of the open alerts (at most 256); none is passed on twice. A `resolved` never seen open is passed on.
+- The ids the bridge makes are `bridge-<start in ms>:<number>`.
+- A snapshot is fresh when its `taken_at` differs from the one before. Times are the bridge's clock.
+- `game.gone` (`info`, key `melvor-idle-2:game`, the character) opens when the last snapshot was not null and no fresh one has come for the set time. The next fresh or null snapshot resolves it, and the first snapshot after a start sends that `resolved` too. Only a snapshot resolves it.
+- After the set time with no connection, each open alert is resolved with the title "The game is gone". 30 seconds after a `hello`, each alert that was open before and was not sent again is resolved with "No longer reported". An alert the bridge resolved and the mod then sends again goes out open with a new id.
+- The events the bridge makes hold the character in `fields`, or nothing when it is not known or over 200 characters.
+
+### Accepted limits
+
+- Somebody can fill the 16 places and delay the alerts. There is no limit for each address, because every client comes from 127.0.0.1. A connection without the token lasts at most about 25 seconds (10 for HTTP, 10 for `hello`, 5 to close), and can be opened again.
+- Whoever fills the places for the set time makes the bridge report "has stopped" and resolve the open alerts.
+- What still waits 5 seconds after SIGTERM is lost.
+- An alert dropped from a full queue is not sent again.
+- Open alerts past 256 are passed on, but the bridge never resolves them.
+- The hub closes an alert that stays open for over 7 days.
+- If the bridge resolved an alert and then restarted, the mod's repeat has an id the hub knows, so it is dropped.
+- Two mods with the same token keep replacing each other.
+- Cloudflare ends the encryption and can read the mod's token. A program on the server that listens on the bridge's or the hub's port while that one is down gets the token sent there.
+- A panic stops the bridge. What was in memory is lost, and the service manager must start it again.
+
 ## Read in the game's code (save version 0.11.9)
 
-- **.NET.** The game's DLL is built for .NET 10 and Godot 4.8, and uses `System.Net.Http` and `System.Net.WebSockets`, but not `System.Net.WebSockets.Client`, which the mod needs. That the game ships that file is assumed until the owner has seen it on the PC.
+- **.NET.** The game's DLL is built for .NET 10 and Godot 4.8, and uses `System.Net.Http` and `System.Net.WebSockets`, but not `System.Net.WebSockets.Client`, which the mod needs. The owner has seen that file on the PC, in the game's data folder and in the loader's.
 
 - **Death stops combat.** `CombatActionComponent.PlayerDied` is raised, then the action stops. It can be raised on the game's background thread during offline progress. An idle alert always follows a death unless it is suppressed.
 - **The combat entity** always exists once `IsSaveLoaded` is true: the game registers it before it reads the save.
@@ -143,5 +210,5 @@ Accepted limits:
 
 - That new values match the screen.
 - `runs_out_at` for ammo (not yet checked).
-- Whether the game ships `System.Net.WebSockets.Client`, and whether an encrypted connection works inside it.
+- Whether an encrypted connection works inside the game. (The owner has seen `System.Net.WebSockets.Client` on the PC, in the game's data folder and in the loader's.)
 - How long a snapshot takes on a large save.
