@@ -7,7 +7,18 @@ public sealed record Snapshot(
     DateTimeOffset TakenAt, string GameState, string Character, ActionInfo? Action,
     CombatInfo? Combat, FarmingInfo? Farming, RanchingInfo? Ranching, BankInfo? Bank);
 
-public sealed record ActionInfo(string SkillId, string Target);
+/// <summary>
+/// Active action, or null when idle.
+/// Skills is null when the entity has no tracker and empty when there is nothing to show.
+/// </summary>
+public sealed record ActionInfo(string SkillId, string Target, IReadOnlyList<SkillInfo>? Skills = null);
+
+/// <summary>
+/// One skill tracked by the active action. Name is translated and only for showing.
+/// XpIntoLevel and XpToNextLevel are null at the level cap; XpPerHour is null when not known.
+/// </summary>
+public sealed record SkillInfo(
+    string Id, string Name, int Level, long? XpIntoLevel, long? XpToNextLevel, long? XpPerHour, DateTimeOffset? NextLevelAt);
 
 /// <summary>RunsOutAt is when it runs out at the recent rate of use, or null when that is not known.</summary>
 public sealed record Supply(string Id, int Quantity, DateTimeOffset? RunsOutAt = null);

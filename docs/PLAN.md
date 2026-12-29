@@ -9,6 +9,7 @@ Statuses are as in docs/DESIGN.md. The numbers in task 1 are **Proposed**: they 
 - [x] The starter mod, checked in the game (2026-12-29)
 - [x] Farming plots counted from the plot's state
 - [x] Runes, and when food, ammo and runes run out
+- [x] Level progress and XP per hour in the snapshot
 
 ## 1. Mod: alerts
 
@@ -85,6 +86,7 @@ The mod decides when something needs the owner, and writes each alert to its log
 ## 5. Status in Discord
 
 - [ ] `/melvor status`, for the owner alone, answered within Discord's 3 seconds, from the bridge's own Discord application
+- [ ] Shows each skill's level, progress to the next, XP per hour and when the next level comes, from `action.skills`
 - [ ] Falls back to the last snapshot, with its age, when the mod does not answer
 - [ ] The owner checks it in the game
 

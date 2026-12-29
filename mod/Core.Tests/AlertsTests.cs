@@ -634,4 +634,31 @@ public class AlertsTests
             Assert.False(json.TryGetProperty("needs_action", out _));
         }
     }
+
+    [Fact]
+    public void AlertsAreUnchangedByActionSkills()
+    {
+        IReadOnlyList<AlertEvent> Run(bool withSkills)
+        {
+            IReadOnlyList<SkillInfo>? skills = withSkills
+                ? [new SkillInfo("MelvorBase:Woodcutting", "Woodcutting", 34, 810, 1245, 3600, Noon.AddMinutes(20))]
+                : null;
+            var alerts = new Alerts("s1");
+            var emitted = new List<AlertEvent>();
+
+            void Step(DateTimeOffset at, BankInfo bank) =>
+                emitted.AddRange(alerts.Update(Snap(at, action: new ActionInfo("MelvorBase:Woodcutting", "Oak", skills), bank: bank)));
+
+            Step(Noon, new BankInfo(100, 200));
+            Step(Noon.AddSeconds(30), new BankInfo(100, 200));
+            Step(Noon.AddSeconds(35), new BankInfo(196, 200));
+            Step(Noon.AddSeconds(40), new BankInfo(180, 200));
+            return emitted;
+        }
+
+        JsonElement without = JsonSerializer.SerializeToElement(Run(false), Wire.Options);
+        JsonElement with = JsonSerializer.SerializeToElement(Run(true), Wire.Options);
+        Assert.Equal(2, without.GetArrayLength());
+        Assert.True(JsonElement.DeepEquals(without, with));
+    }
 }
