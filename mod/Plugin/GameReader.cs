@@ -1,5 +1,6 @@
 using GamesByMalcs.Melvor2;
 using GamesByMalcs.Melvor2.Components.Equipment;
+using GamesByMalcs.Melvor2.Components.Trackers;
 using GamesByMalcs.Melvor2.Core.QueuedTimers;
 using GamesByMalcs.Melvor2.Core.TickTimer;
 using GamesByMalcs.Melvor2.Data.Items;
@@ -21,16 +22,47 @@ internal sealed class GameReader
     public Snapshot Read(Game game)
     {
         DateTimeOffset now = DateTimeOffset.Now;
-        return new Snapshot(now, "running", game.CharacterName, Action(game), Combat(game), Farming(game, now), Ranching(game, now), Bank(game));
+        return new Snapshot(now, "running", game.CharacterName, Action(game, now), Combat(game), Farming(game, now), Ranching(game, now), Bank(game));
     }
 
     public static T? Entity<T>(Game game, string id) where T : GameEntity =>
         game.Entities.TryGetObjectById(id, out GameEntity? entity) ? entity as T : null;
 
-    static ActionInfo? Action(Game game) =>
+    static ActionInfo? Action(Game game, DateTimeOffset now) =>
         game.ActionManager.ActiveActions.LastOrDefault() is { } action
-            ? new ActionInfo(action.Entity.Id, action.CurrentDescription?.DisplayName.Text ?? "")
+            ? new ActionInfo(action.Entity.Id, action.CurrentDescription?.DisplayName.Text ?? "", Skills(action.Entity, now))
             : null;
+
+    static IReadOnlyList<SkillInfo>? Skills(GameEntity entity, DateTimeOffset now)
+    {
+        if (entity is not ITrackedEntity { Tracker: { } tracker }) return null;
+
+        double shortestMs = LevelProgress.ShortestPeriod.TotalMilliseconds;
+        var period = tracker.Periods.FirstOrDefault(p => p.CycleDuration >= shortestMs);
+        var range = period != null && tracker.ActionDescription is { } desc
+            ? tracker.GetSampleRangeForDescription(desc, period)
+            : default;
+        bool hasRange = period != null && tracker.ActionDescription != null && range.Min >= 0 && range.Max > range.Min;
+
+        var readings = new List<SkillReading>();
+        foreach (var component in tracker.TrackedExperience)
+        {
+            IReadOnlyList<double> samples = hasRange && period!.Experience.TryGetValue(component, out var raw)
+                ? raw.Skip(range.Min).Take(range.Max - range.Min).Select(x => (double)x).ToList()
+                : [];
+            readings.Add(new SkillReading(
+                component.Entity.Id,
+                component.Entity.DisplayName.Text,
+                component.Level,
+                component.IsAtLevelCap,
+                component.ProgressToNextLevel.Value,
+                component.XpToNextLevel,
+                samples));
+        }
+
+        TimeSpan samplePeriod = period != null ? TimeSpan.FromMilliseconds(period.SamplePeriod) : TimeSpan.Zero;
+        return LevelProgress.Skills(now, samplePeriod, readings);
+    }
 
     static CombatInfo? Combat(Game game)
     {

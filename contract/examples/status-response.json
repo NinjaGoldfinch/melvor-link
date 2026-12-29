@@ -4,7 +4,30 @@
     "taken_at": "2026-12-29T06:30:01+13:00",
     "game_state": "running",
     "character": "ExampleCharacter",
-    "action": { "skill_id": "MelvorBase:Combat", "target": "Example Enemy" },
+    "action": {
+      "skill_id": "MelvorBase:Combat",
+      "target": "Example Enemy",
+      "skills": [
+        {
+          "id": "MelvorBase:ExampleSkill",
+          "name": "Example Skill",
+          "level": 62,
+          "xp_into_level": 12400,
+          "xp_to_next_level": 6000,
+          "xp_per_hour": 36000,
+          "next_level_at": "2026-12-29T06:40:01+13:00"
+        },
+        {
+          "id": "MelvorBase:ExampleMasteredSkill",
+          "name": "Example Mastered Skill",
+          "level": 99,
+          "xp_into_level": null,
+          "xp_to_next_level": null,
+          "xp_per_hour": 12000,
+          "next_level_at": null
+        }
+      ]
+    },
     "combat": {
       "hp": 310, "max_hp": 420,
       "food": { "id": "MelvorBase:ExampleFood", "quantity": 18, "runs_out_at": "2026-12-29T07:00:01+13:00" },
