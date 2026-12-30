@@ -3,8 +3,10 @@
 
 use crate::hub::{Hub, send_loop};
 use crate::log::{Log, LogLimit};
+use crate::players::{Connection, PlayerId, Players, Roster};
 use crate::queue::Queue;
-use crate::state::{Alert, State};
+use crate::settings::PlayerToken;
+use crate::state::Alert;
 use crate::{Message, Token, VERSION};
 use axum::Router;
 use axum::extract::State as Shares;
@@ -28,6 +30,9 @@ use tokio::time::{Instant, sleep, sleep_until, timeout, timeout_at};
 pub const PLACES: usize = 16;
 /// Connections in the HTTP part. More wait in the system's queue.
 pub const HTTP_PLACES: usize = 64;
+/// Connections of one player that are alive after a good `hello`: the current one and those still being
+/// closed.
+pub const PLAYER_PLACES: usize = 4;
 pub const MAX_MESSAGE: usize = 64 * 1024;
 pub const MAX_HELLO: usize = 4 * 1024;
 
@@ -43,9 +48,10 @@ const NORMAL: u16 = 1000;
 const GOING_AWAY: u16 = 1001;
 const PROTOCOL_ERROR: u16 = 1002;
 const POLICY: u16 = 1008;
+const TRY_AGAIN_LATER: u16 = 1013;
 
 pub(crate) struct Inner {
-    pub(crate) state: State,
+    players: Players,
     pub(crate) queue: Queue,
     refused_token: LogLimit,
     ignored: LogLimit,
@@ -53,18 +59,25 @@ pub(crate) struct Inner {
 
 /// What every task shares. The lock is never held across an `await`.
 pub(crate) struct Shared {
-    token: Token,
+    roster: Roster,
     inner: Mutex<Inner>,
     pub(crate) wake: Notify,
     pub(crate) log: Log,
     start: Instant,
     stopping: watch::Sender<bool>,
-    /// The number of the current mod's connection.
-    current: watch::Sender<u64>,
+    /// One for each player, in the roster's order.
+    seats: Vec<Seat>,
     /// Each mod's connection holds a receiver until it has ended.
     mods: watch::Sender<()>,
     places: Arc<Semaphore>,
     http: Arc<Semaphore>,
+}
+
+/// What the connections of one player share.
+struct Seat {
+    /// The number of the current connection.
+    current: watch::Sender<u64>,
+    open: Arc<Semaphore>,
 }
 
 impl Shared {
@@ -108,6 +121,15 @@ pub struct Bridge {
     shared: Arc<Shared>,
 }
 
+/// A player's newest snapshot.
+#[derive(Debug)]
+pub struct Snapshot {
+    pub data: serde_json::Value,
+    pub arrived_ago: Duration,
+    /// How long ago the last fresh one came. None when the snapshot is null.
+    pub fresh_ago: Option<Duration>,
+}
+
 /// The tasks that run beside the connections. Neither ends by itself before the bridge stops.
 pub struct Tasks {
     pub sender: JoinHandle<()>,
@@ -116,13 +138,27 @@ pub struct Tasks {
 
 impl Bridge {
     /// `started` is the wall-clock time of the start, since 1970.
-    pub fn new(token: Token, gone_after: Duration, started: Duration, log: Log) -> Bridge {
+    /// `token` is the owner's.
+    pub fn new(
+        token: Token,
+        players: Vec<PlayerToken>,
+        gone_after: Duration,
+        started: Duration,
+        log: Log,
+    ) -> Bridge {
         let minute = Duration::from_secs(60);
+        let roster = Roster::new(token, players);
+        let seats = roster
+            .ids()
+            .map(|_| Seat {
+                current: watch::Sender::new(0),
+                open: Arc::new(Semaphore::new(PLAYER_PLACES)),
+            })
+            .collect();
         Bridge {
             shared: Arc::new(Shared {
-                token,
                 inner: Mutex::new(Inner {
-                    state: State::new(gone_after, started),
+                    players: Players::new(&roster, gone_after, started),
                     queue: Queue::default(),
                     refused_token: LogLimit::new(minute),
                     ignored: LogLimit::new(minute),
@@ -131,7 +167,8 @@ impl Bridge {
                 log,
                 start: Instant::now(),
                 stopping: watch::Sender::new(false),
-                current: watch::Sender::new(0),
+                roster,
+                seats,
                 mods: watch::Sender::new(()),
                 places: Arc::new(Semaphore::new(PLACES)),
                 http: Arc::new(Semaphore::new(HTTP_PLACES)),
@@ -148,19 +185,23 @@ impl Bridge {
                 sleep(Duration::from_secs(1)).await;
                 let now = shared.now();
                 let mut inner = shared.lock();
-                let events = inner.state.tick(now);
+                let events = inner.players.tick(now);
                 shared.pass_on(&mut inner, events);
             }
         });
         Tasks { sender, ticker }
     }
 
-    /// The newest snapshot and how long ago it arrived.
-    pub fn snapshot(&self) -> Option<(serde_json::Value, Duration)> {
+    /// The newest snapshot of the player with this name. None for an unknown name, or before the first one.
+    pub fn snapshot(&self, name: &str) -> Option<Snapshot> {
+        let player = self.shared.roster.by_name(name)?;
         let now = self.shared.now();
-        let inner = self.shared.lock();
-        let (data, at) = inner.state.snapshot()?;
-        Some((data.clone(), now.saturating_sub(at)))
+        let kept = self.shared.lock().players.snapshot(player)?;
+        Some(Snapshot {
+            data: kept.data,
+            arrived_ago: now.saturating_sub(kept.arrived),
+            fresh_ago: kept.fresh_at.map(|at| now.saturating_sub(at)),
+        })
     }
 
     /// Waits for room in the HTTP part.
@@ -190,7 +231,7 @@ impl Bridge {
         });
     }
 
-    /// Closes the mod's connection with 1001 and empties the queue, both within 5 seconds.
+    /// Closes every mod's connection with 1001 and empties the queue, both within 5 seconds.
     pub async fn stop(&self, tasks: Tasks) {
         tasks.ticker.abort();
         self.shared.stopping.send_replace(true);
@@ -275,7 +316,7 @@ async fn upgrade(
 
 /// How the wait for a `hello` ended.
 enum First {
-    Good,
+    Good(PlayerId),
     /// Close with this status.
     Close(u16),
     /// The other side closed or is gone.
@@ -303,22 +344,31 @@ async fn connection(
             },
         }
     };
-    match first {
-        First::Good => {}
+    let player = match first {
+        First::Good(player) => player,
         First::Close(status) => return close_and_drain(socket, Some(status)).await,
         First::Ended => return close_and_drain(socket, None).await,
-    }
+    };
+    let name = shared.roster.name(player);
+    let seat = &shared.seats[player.index()];
+    // Held until this task ends, the reading after a close included.
+    let Ok(_open) = seat.open.clone().try_acquire_owned() else {
+        let line = format!("{name}: Refused a connection, too many are open.");
+        shared.ignore(&mut shared.lock(), &line);
+        // `place` is kept until it has closed, as for a wrong token.
+        return close_and_drain(socket, Some(TRY_AGAIN_LATER)).await;
+    };
     drop(place);
 
     let _alive = shared.mods.subscribe();
-    let mut current = shared.current.subscribe();
-    let number = {
+    let mut current = seat.current.subscribe();
+    let this = {
         let mut inner = shared.lock();
-        let number = inner.state.hello(shared.now());
-        shared.current.send_replace(number);
-        number
+        let this = inner.players.hello(player, shared.now());
+        seat.current.send_replace(this.number());
+        this
     };
-    shared.log.line("A mod connected.");
+    shared.log.line(&format!("{name}: A mod connected."));
 
     let mut ping = tokio::time::interval_at(Instant::now() + PING_EVERY, PING_EVERY);
     let mut heard = Instant::now();
@@ -327,7 +377,7 @@ async fn connection(
         // answered at once.
         tokio::select! {
             _ = until(&mut stopping, |stop| *stop) => break Some(GOING_AWAY),
-            _ = until(&mut current, |current| *current > number) => break Some(NORMAL),
+            _ = until(&mut current, |current| *current > this.number()) => break Some(NORMAL),
             _ = sleep_until(heard + SILENCE) => break None,
             _ = ping.tick() => {
                 let sent = timeout(SEND_LIMIT, socket.send(Frame::Ping(Default::default()))).await;
@@ -338,7 +388,7 @@ async fn connection(
             frame = socket.recv() => match frame {
                 Some(Ok(frame)) => {
                     heard = Instant::now();
-                    receive(&shared, number, frame);
+                    receive(&shared, this, frame);
                 }
                 // The mod leaves by dropping the connection: that is normal.
                 Some(Err(_)) | None => break None,
@@ -347,9 +397,11 @@ async fn connection(
     };
     {
         let now = shared.now();
-        shared.lock().state.ended(number, now);
+        shared.lock().players.ended(this, now);
     }
-    shared.log.line("The mod's connection ended.");
+    shared
+        .log
+        .line(&format!("{name}: The mod's connection ended."));
     if close.is_some() {
         close_and_drain(socket, close).await;
     }
@@ -367,21 +419,24 @@ fn hello(shared: &Shared, text: &str) -> First {
     }
     // The error is dropped: it can quote the token.
     match serde_json::from_str::<Message>(text) {
-        Ok(Message::Hello { v: 1, token, .. }) if shared.token.matches(&token) => First::Good,
-        Ok(Message::Hello { v: 1, .. }) => {
-            let now = shared.now();
-            if shared.lock().refused_token.allow("token", now) {
-                shared.log.line("A token was refused.");
+        Ok(Message::Hello { v: 1, token, .. }) => match shared.roster.find(&token) {
+            Some(player) => First::Good(player),
+            None => {
+                let now = shared.now();
+                if shared.lock().refused_token.allow("token", now) {
+                    shared.log.line("A token was refused.");
+                }
+                First::Close(POLICY)
             }
-            First::Close(POLICY)
-        }
+        },
         _ => First::Close(PROTOCOL_ERROR),
     }
 }
 
 /// One frame from the mod after its `hello`.
-fn receive(shared: &Shared, number: u64, frame: Frame) {
-    const IGNORED: &str = "Ignored a message from the mod.";
+fn receive(shared: &Shared, connection: Connection, frame: Frame) {
+    let name = shared.roster.name(connection.player());
+    let ignored = || format!("{name}: Ignored a message from the mod.");
     let message = match frame {
         Frame::Text(text) => serde_json::from_str::<Message>(text.as_str()).ok(),
         Frame::Binary(_) => None,
@@ -392,17 +447,20 @@ fn receive(shared: &Shared, number: u64, frame: Frame) {
     let mut inner = shared.lock();
     match message {
         Some(Message::Snapshot { v: 1, data, .. }) => {
-            match inner.state.on_snapshot(number, now, data) {
+            match inner.players.on_snapshot(connection, now, data) {
                 Some(events) => shared.pass_on(&mut inner, events),
-                None => shared.ignore(&mut inner, IGNORED),
+                None => shared.ignore(&mut inner, &ignored()),
             }
         }
-        Some(Message::Event { v: 1, data, .. }) => match inner.state.alert(number, &data) {
+        Some(Message::Event { v: 1, data, .. }) => match inner.players.alert(connection, &data) {
             Alert::PassOn(event) => shared.pass_on(&mut inner, [*event]),
-            Alert::Refused => shared.ignore(&mut inner, "Dropped an alert the hub cannot take."),
-            Alert::Repeated | Alert::Stale => {}
+            Alert::Refused => {
+                let line = format!("{name}: Dropped an alert the hub cannot take.");
+                shared.ignore(&mut inner, &line);
+            }
+            Alert::Repeated | Alert::Stale | Alert::Nowhere => {}
         },
-        _ => shared.ignore(&mut inner, IGNORED),
+        _ => shared.ignore(&mut inner, &ignored()),
     }
 }
 

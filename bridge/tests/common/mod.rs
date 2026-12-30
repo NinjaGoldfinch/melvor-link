@@ -5,6 +5,8 @@ use serde_json::{Value, json};
 
 pub const MOD_TOKEN: &str = "made-up-mod-token-000000000000000000";
 pub const NOTIFY_TOKEN: &str = "made-up-notify-token-11111111111111111";
+pub const ALICE_TOKEN: &str = "made-up-alice-token-333333333333333333";
+pub const BOB_TOKEN: &str = "made-up-bob-token-44444444444444444444";
 pub const CHARACTER: &str = "ExampleCharacter";
 
 pub fn example(name: &str) -> Value {
