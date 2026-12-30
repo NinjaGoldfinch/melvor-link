@@ -383,6 +383,17 @@ fn the_rune_that_runs_out_first() {
             .unwrap()
             .starts_with("Rune: ExampleMindRune, 1,500")
     );
+
+    // It is the time that counts, not the place in the list.
+    let mut data = self::data();
+    data["combat"]["spell"]["runes"]
+        .as_array_mut()
+        .unwrap()
+        .reverse();
+    assert_eq!(
+        line(&show(data), "Rune").unwrap(),
+        "Rune: ExampleAirRune, 2,000 left, runs out <t:1798480201:R>"
+    );
 }
 
 #[test]
