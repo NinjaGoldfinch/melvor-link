@@ -47,7 +47,7 @@ const GREEN: u32 = 0x3BA55D;
 const COMBAT: &str = "MelvorBase:Combat";
 const HUNTING: &str = "MelvorBase:Hunting";
 const WARNING: &str = "\u{26a0}\u{fe0f}";
-const FOOTER: &str = "Last update from the game";
+const FOOTER: &str = "Last updated";
 const NOTHING_YET: &str = "Nothing has come from the game since the bridge started.";
 /// For a snapshot of which no part can be shown.
 const NOTHING_TO_SHOW: &str = "The game sent nothing that can be shown.";
@@ -88,7 +88,8 @@ pub struct LastActive {
     pub seen_at: Duration,
     /// Without backslashes: only for an embed's author, where Discord shows no formatting.
     pub character: Option<String>,
-    /// The skill, target and level, or that nothing was running. Safe to show anywhere.
+    /// The skill, target and level, or that nothing was running. Cleaned and cut, but without backslashes:
+    /// `/status` escapes it, and the hub does that for its own texts.
     pub activity: Option<String>,
 }
 
@@ -104,8 +105,8 @@ pub fn last_active(data: &Value, seen_at: Duration) -> LastActive {
             .and_then(|entry| number(entry, "level"))
             .map(|level| format!("level {}", grouped(level)));
         let parts: Vec<String> = [
-            skill_name(action),
-            action.get("target").and_then(shown),
+            plain_skill_name(action),
+            action.get("target").and_then(Value::as_str).and_then(cut),
             level,
         ]
         .into_iter()
@@ -169,6 +170,18 @@ pub fn embed(newest: Option<&Newest>, connected: bool, started: Duration, now: D
             .and_then(|bank| bank_line(bank, &mut warned)),
     );
 
+    let mut health: Vec<String> = combat.and_then(health_line).into_iter().collect();
+    let mut skills = action.map(skill_lines).unwrap_or_default();
+    if let Some(action) = action {
+        // In a fight they stand with the health, else with the skills.
+        let part = if combat.is_some() {
+            &mut health
+        } else {
+            &mut skills
+        };
+        part.extend(rate_lines(action, combat.is_some()));
+    }
+
     let parts = [
         news.map(|age| {
             format!(
@@ -178,8 +191,8 @@ pub fn embed(newest: Option<&Newest>, connected: bool, started: Duration, now: D
         })
         .into_iter()
         .collect(),
-        combat.and_then(health_line).into_iter().collect(),
-        action.map(skill_lines).unwrap_or_default(),
+        health,
+        skills,
         supplied,
         rest,
     ];
@@ -213,7 +226,7 @@ fn away(last: Option<&LastActive>, closed: bool, started: Duration) -> Embed {
         let seen = started.saturating_add(last.seen_at).as_secs();
         lines.push(format!("Last seen <t:{seen}:R>"));
         if let Some(activity) = &last.activity {
-            lines.push(format!("Last activity: {activity}"));
+            lines.push(format!("Last activity: {}", escape(activity)));
         }
     }
     let embed = Embed {
@@ -272,8 +285,8 @@ pub fn fit(lines: &[String]) -> String {
     text
 }
 
-/// The character, for an embed's author.
-fn character(data: &Value) -> Option<String> {
+/// The character, for an embed's author and for the bridge's own events: without backslashes.
+pub(crate) fn character(data: &Value) -> Option<String> {
     cut(data.get("character")?.as_str()?)
 }
 
@@ -312,6 +325,11 @@ fn after_colon(id: &str) -> &str {
 }
 
 fn skill_name(action: &Value) -> Option<String> {
+    plain_skill_name(action).map(|name| escape(&name))
+}
+
+/// Without backslashes.
+fn plain_skill_name(action: &Value) -> Option<String> {
     let id = action.get("skill_id")?.as_str()?;
     if id == COMBAT {
         return Some("Fighting".to_owned());
@@ -319,8 +337,8 @@ fn skill_name(action: &Value) -> Option<String> {
     entries(action)
         .iter()
         .find(|entry| entry.get("id").and_then(Value::as_str) == Some(id))
-        .and_then(|entry| entry.get("name").and_then(shown))
-        .or_else(|| clean(after_colon(id)))
+        .and_then(|entry| entry.get("name").and_then(Value::as_str).and_then(cut))
+        .or_else(|| cut(after_colon(id)))
 }
 
 fn title(action: &Value) -> Option<String> {
@@ -374,21 +392,42 @@ fn skill(skill: &Value, alone: bool) -> Option<Vec<String>> {
         first.push_str(&format!(" {} {percent}%", bar(percent)));
     }
     let mut second = Vec::new();
-    if let Some(rate) = number(skill, "xp_per_hour") {
-        second.push(format!("{} XP an hour", grouped(rate)));
-    }
     if !capped
         && level < MAX_NUMBER
         && let Some(at) = time(skill, "next_level_at")
     {
         let next = grouped(level.saturating_add(1));
-        second.push(format!("level {next} <t:{at}:R>"));
+        second.push(format!("Level {next} <t:{at}:R>"));
+    }
+    if let Some(rate) = number(skill, "xp_per_hour") {
+        second.push(format!("{} XP an hour", grouped(rate)));
     }
     let mut lines = vec![first];
     if !second.is_empty() {
-        lines.push(second.join(", "));
+        lines.push(second.join(". "));
     }
     Some(lines)
+}
+
+/// Actions, or kills in a fight, and gold an hour. A value that is 0 or no whole number has no line.
+fn rate_lines(action: &Value, fight: bool) -> Vec<String> {
+    let mut lines = Vec::new();
+    if let Some(count) = number(action, "actions_per_hour").filter(|count| *count > 0) {
+        let (emoji, unit) = if fight {
+            ("\u{2620}\u{fe0f}", "kill")
+        } else {
+            ("\u{1f501}", "action")
+        };
+        let many = if count == 1 { "" } else { "s" };
+        lines.push(format!("{emoji} {} {unit}{many} an hour", grouped(count)));
+    }
+    let gold = action.get("gold_per_hour").and_then(Value::as_i64);
+    if let Some(gold) = gold.filter(|gold| *gold != 0 && gold.unsigned_abs() <= MAX_NUMBER) {
+        let sign = if gold < 0 { "-" } else { "" };
+        let amount = grouped(gold.unsigned_abs());
+        lines.push(format!("\u{1fa99} {sign}{amount} gold an hour"));
+    }
+    lines
 }
 
 /// A full cell for each whole ten of the percent.
@@ -564,6 +603,24 @@ fn words(age: Duration) -> String {
     format!("{} {unit}{many}", grouped(count))
 }
 
+/// How long the game was away, in at most two units, rounded down.
+pub fn time_away(age: Duration) -> String {
+    let seconds = age.as_secs();
+    // The size of the largest unit, and of the one below it.
+    let (size, below) = match seconds {
+        0..3600 => return words(age),
+        3600..86400 => (3600, 60),
+        _ => (86400, 3600),
+    };
+    let rest = seconds.checked_rem(size).unwrap_or_default();
+    let mut text = words(age);
+    if rest >= below {
+        text.push(' ');
+        text.push_str(&words(Duration::from_secs(rest)));
+    }
+    text
+}
+
 /// A text of the snapshot, made safe to show.
 fn shown(value: &Value) -> Option<String> {
     clean(value.as_str()?)
@@ -571,14 +628,18 @@ fn shown(value: &Value) -> Option<String> {
 
 /// As [`cut`], with a backslash wherever Discord could read formatting, a link, a mention or a time.
 fn clean(text: &str) -> Option<String> {
+    cut(text).map(|text| escape(&text))
+}
+
+fn escape(text: &str) -> String {
     let mut safe = String::new();
-    for c in cut(text)?.chars() {
+    for c in text.chars() {
         if c.is_ascii_punctuation() && c != '\'' && c != ',' {
             safe.push('\\');
         }
         safe.push(c);
     }
-    Some(safe)
+    safe
 }
 
 /// One line of at most 50 characters. None when nothing is left.

@@ -117,7 +117,7 @@ fn a_newer_alert_with_the_same_key_replaces_the_open_one() {
     let newer = alert("a:food:2", "food", "open");
     passed(state.alert(first, at(0), &newer));
     state.ended(first, at(1));
-    assert_eq!(titles(&state.tick(at(301))), ["The game is gone"]);
+    assert_eq!(titles(&state.tick(at(301))), ["\u{1f4a4} The game is gone"]);
 
     let second = state.hello(at(400));
     let again = passed(state.alert(second, at(400), &newer));
@@ -131,7 +131,7 @@ fn gone_once_and_back_once() {
     let connection = state.hello(at(0));
     assert_eq!(
         titles(&snap(&mut state, connection, 0, snapshot("t1"))),
-        ["Melvor Idle 2 is running again"]
+        ["\u{1f3ae} Melvor Idle 2 is running again"]
     );
     assert!(snap(&mut state, connection, 5, snapshot("t2")).is_empty());
     assert!(state.tick(at(304)).is_empty());
@@ -146,8 +146,9 @@ fn gone_once_and_back_once() {
             "severity": "info",
             "state": "open",
             "dedupe_key": "melvor-idle-2:game",
-            "title": "Melvor Idle 2 has stopped",
-            "fields": { "character": CHARACTER },
+            "title": "\u{1f4a4} Melvor Idle 2 has stopped",
+            "body": CHARACTER,
+            "fields": {},
             "occurred_at": "2026-12-29T01:25:05.000Z",
             "expires_in_seconds": 604800
         }])
@@ -159,7 +160,7 @@ fn gone_once_and_back_once() {
     assert!(state.tick(at(2000)).is_empty());
 
     let back = snap(&mut state, connection, 2001, snapshot("t3"));
-    assert_eq!(titles(&back), ["Melvor Idle 2 is running again"]);
+    assert_eq!(titles(&back), ["\u{1f3ae} Melvor Idle 2 is running again"]);
     assert_eq!(back[0].state.as_deref(), Some("resolved"));
     assert_eq!(back[0].expires_in_seconds, None);
     assert!(snap(&mut state, connection, 2006, snapshot("t4")).is_empty());
@@ -172,7 +173,10 @@ fn the_same_taken_at_does_not_put_off_being_gone() {
     snap(&mut state, connection, 0, snapshot("t1"));
     snap(&mut state, connection, 200, snapshot("t1"));
     assert_eq!(state.snapshot().unwrap().1, at(200));
-    assert_eq!(titles(&state.tick(at(300))), ["Melvor Idle 2 has stopped"]);
+    assert_eq!(
+        titles(&state.tick(at(300))),
+        ["\u{1f4a4} Melvor Idle 2 has stopped"]
+    );
 }
 
 #[test]
@@ -181,8 +185,8 @@ fn not_gone_without_a_snapshot_or_with_a_null_one() {
     assert!(state.tick(at(10_000)).is_empty());
     let connection = state.hello(at(10_000));
     let first = snap(&mut state, connection, 10_000, Value::Null);
-    assert_eq!(titles(&first), ["Melvor Idle 2 is running again"]);
-    assert!(first[0].fields.is_empty());
+    assert_eq!(titles(&first), ["\u{1f3ae} Melvor Idle 2 is running again"]);
+    assert_eq!(first[0].body, None);
     assert!(state.tick(at(20_000)).is_empty());
 
     snap(&mut state, connection, 20_000, snapshot("t1"));
@@ -198,7 +202,7 @@ fn a_null_snapshot_resolves_gone() {
     snap(&mut state, connection, 0, snapshot("t1"));
     assert_eq!(state.tick(at(300)).len(), 1);
     let back = snap(&mut state, connection, 301, Value::Null);
-    assert_eq!(titles(&back), ["Melvor Idle 2 is running again"]);
+    assert_eq!(titles(&back), ["\u{1f3ae} Melvor Idle 2 is running again"]);
 }
 
 #[test]
@@ -244,8 +248,9 @@ fn what_was_left_open_is_resolved_and_can_open_again() {
             "severity": "warn",
             "state": "resolved",
             "dedupe_key": "melvor-idle-2:ExampleCharacter:food",
-            "title": "The game is gone",
-            "fields": { "character": CHARACTER },
+            "title": "\u{1f4a4} The game is gone",
+            "body": CHARACTER,
+            "fields": {},
             "occurred_at": "2026-12-29T01:25:05.000Z"
         }])
     );
@@ -278,7 +283,10 @@ fn a_connected_mods_alerts_are_its_own() {
     passed(state.alert(connection, at(0), &alert("a:food:1", "food", "open")));
     snap(&mut state, connection, 0, snapshot("t1"));
     // The game is frozen.
-    assert_eq!(titles(&state.tick(at(5000))), ["Melvor Idle 2 has stopped"]);
+    assert_eq!(
+        titles(&state.tick(at(5000))),
+        ["\u{1f4a4} Melvor Idle 2 has stopped"]
+    );
 }
 
 #[test]
@@ -299,7 +307,7 @@ fn thirty_seconds_after_reconnecting() {
     passed(state.alert(second, at(20), &alert("a:idle:3", "idle", "open")));
     assert!(state.tick(at(49)).is_empty());
     let resolved = state.tick(at(50));
-    assert_eq!(titles(&resolved), ["No longer reported"]);
+    assert_eq!(titles(&resolved), ["\u{2705} No longer reported"]);
     assert_eq!(
         resolved[0].dedupe_key.as_deref(),
         Some("melvor-idle-2:ExampleCharacter:bank")
@@ -313,7 +321,10 @@ fn the_bridge_never_resolves_its_own_gone_alert() {
     let first = state.hello(at(0));
     snap(&mut state, first, 0, snapshot("t1"));
     state.ended(first, at(1));
-    assert_eq!(titles(&state.tick(at(300))), ["Melvor Idle 2 has stopped"]);
+    assert_eq!(
+        titles(&state.tick(at(300))),
+        ["\u{1f4a4} Melvor Idle 2 has stopped"]
+    );
     assert!(state.tick(at(1000)).is_empty());
     let second = state.hello(at(1000));
     assert!(snap(&mut state, second, 1000, snapshot("t1")).is_empty());
@@ -335,17 +346,234 @@ fn a_replaced_connection_is_not_heard() {
 }
 
 #[test]
-fn a_long_character_name_is_left_out() {
+fn a_long_character_name_is_cut_to_50_characters() {
     let mut state = state();
     let connection = state.hello(at(0));
     let long = json!({ "taken_at": "t1", "character": "a".repeat(201) });
-    assert!(snap(&mut state, connection, 0, long)[0].fields.is_empty());
+    let first = snap(&mut state, connection, 0, long);
+    assert_eq!(first[0].body, Some("a".repeat(50)));
     let mut open = alert("a:food:1", "food", "open");
     open["fields"]["character"] = json!("a".repeat(201));
     passed(state.alert(connection, at(0), &open));
     state.ended(connection, at(1));
     let events = state.tick(at(400));
+    assert_eq!(events.len(), 2);
+    for event in events {
+        assert!(event.body.unwrap().ends_with(&"a".repeat(50)));
+        assert!(event.fields.is_empty());
+    }
+}
+
+/// A snapshot of hunting.
+fn hunting(taken_at: &str, character: &str, skill: &str, target: &str) -> Value {
+    json!({
+        "taken_at": taken_at,
+        "character": character,
+        "action": {
+            "skill_id": "MelvorBase:Hunting",
+            "target": target,
+            "skills": [{ "id": "MelvorBase:Hunting", "name": skill, "level": 81 }],
+        },
+    })
+}
+
+/// Title and body of each, and that no field is left.
+fn told(events: &[HubEvent]) -> Vec<(&str, Option<&str>)> {
     assert!(events.iter().all(|event| event.fields.is_empty()));
+    events
+        .iter()
+        .map(|e| (e.title.as_str(), e.body.as_deref()))
+        .collect()
+}
+
+const STOPPED: &str = "\u{1f4a4} Melvor Idle 2 has stopped";
+const RUNNING: &str = "\u{1f3ae} Melvor Idle 2 is running again";
+const WENT: &str = "\u{1f4a4} The game is gone";
+const UNREPORTED: &str = "\u{2705} No longer reported";
+
+/// `game.gone` opening and resolving, `away` seconds after the last fresh snapshot.
+fn gone_and_back(gone_after: u64, first: Value, away: u64) -> (HubEvent, HubEvent) {
+    let mut state = State::new(at(gone_after), Duration::from_millis(1_798_507_200_000));
+    let connection = state.hello(at(0));
+    let mut second = first.clone();
+    second["taken_at"] = json!("later");
+    snap(&mut state, connection, 10, first);
+    let mut gone = state.tick(at(10 + gone_after));
+    let mut back = snap(&mut state, connection, 10 + away, second);
+    assert_eq!((gone.len(), back.len()), (1, 1));
+    (gone.remove(0), back.remove(0))
+}
+
+#[test]
+fn game_gone_says_the_last_activity_and_how_long_it_was_away() {
+    let data = hunting("t1", CHARACTER, "Hunting", "Wild Wolf");
+    let (gone, back) = gone_and_back(GONE, data, 4800);
+    assert_eq!(
+        told(&[gone, back]),
+        [
+            (
+                STOPPED,
+                Some("Last activity: Hunting, Wild Wolf, level 81\n\nExampleCharacter")
+            ),
+            (
+                RUNNING,
+                Some("Away for 1 hour 20 minutes.\n\nExampleCharacter")
+            ),
+        ]
+    );
+}
+
+#[test]
+fn what_is_not_known_leaves_out_its_line() {
+    let mut nameless = hunting("t1", CHARACTER, "Hunting", "Wild Wolf");
+    nameless.as_object_mut().unwrap().remove("character");
+    let (gone, back) = gone_and_back(GONE, nameless, 300);
+    assert_eq!(
+        told(&[gone, back]),
+        [
+            (STOPPED, Some("Last activity: Hunting, Wild Wolf, level 81")),
+            (RUNNING, Some("Away for 5 minutes.")),
+        ]
+    );
+    let (gone, back) = gone_and_back(GONE, json!({ "taken_at": "t1" }), 300);
+    assert_eq!(
+        told(&[gone, back]),
+        [(STOPPED, None), (RUNNING, Some("Away for 5 minutes."))]
+    );
+
+    // After a start the time away is not known.
+    for (data, body) in [
+        (snapshot("t1"), Some(CHARACTER)),
+        (json!({ "taken_at": "t1" }), None),
+    ] {
+        let mut state = state();
+        let connection = state.hello(at(0));
+        let first = snap(&mut state, connection, 5000, data);
+        assert_eq!(told(&first), [(RUNNING, body)]);
+    }
+
+    // Nor are the names of the bridge's resolving.
+    let mut state = state();
+    let connection = state.hello(at(0));
+    let mut open = alert("a:food:1", "food", "open");
+    open["fields"] = json!({});
+    passed(state.alert(connection, at(0), &open));
+    state.ended(connection, at(1));
+    assert_eq!(told(&state.tick(at(301))), [(WENT, None)]);
+}
+
+#[test]
+fn away_for_at_most_two_units() {
+    for (gone_after, away, words) in [
+        (60, 60, "1 minute"),
+        (GONE, 3540, "59 minutes"),
+        (GONE, 3600, "1 hour"),
+        (GONE, 3659, "1 hour"),
+        (GONE, 4800, "1 hour 20 minutes"),
+        (GONE, 86_400, "1 day"),
+        (GONE, 86_460, "1 day"),
+        (GONE, 90_000, "1 day 1 hour"),
+        (GONE, 180_000, "2 days 2 hours"),
+    ] {
+        let (_, back) = gone_and_back(gone_after, snapshot("t1"), away);
+        let body = format!("Away for {words}.\n\n{CHARACTER}");
+        assert_eq!(back.body, Some(body));
+    }
+}
+
+#[test]
+fn a_null_snapshot_that_ends_the_gap_names_the_kept_character() {
+    let mut state = state();
+    let connection = state.hello(at(0));
+    snap(&mut state, connection, 0, snapshot("t1"));
+    state.tick(at(300));
+    let back = snap(&mut state, connection, 600, Value::Null);
+    assert_eq!(
+        told(&back),
+        [(RUNNING, Some("Away for 10 minutes.\n\nExampleCharacter"))]
+    );
+}
+
+#[test]
+fn hostile_names_are_cleaned_and_get_no_backslash() {
+    const HOSTILE: &str = " *a*\r\n<t:1:R>[b](c)\u{202e}\u{2066} ";
+    const CUT: &str = "*a*<t:1:R>[b](c)";
+    let data = hunting("t1", HOSTILE, HOSTILE, HOSTILE);
+    let (gone, back) = gone_and_back(GONE, data, 300);
+    let stopped = format!("Last activity: {CUT}, {CUT}, level 81\n\n{CUT}");
+    let running = format!("Away for 5 minutes.\n\n{CUT}");
+    assert_eq!(
+        told(&[gone, back]),
+        [
+            (STOPPED, Some(stopped.as_str())),
+            (RUNNING, Some(running.as_str()))
+        ]
+    );
+
+    let mut state = state();
+    let first = state.hello(at(0));
+    let mut open = alert("a:food:1", "food", "open");
+    open["fields"]["character"] = json!(HOSTILE);
+    open["body"] = json!("text");
+    passed(state.alert(first, at(0), &open));
+    state.hello(at(1));
+    assert_eq!(told(&state.tick(at(31))), [(UNREPORTED, Some(CUT))]);
+}
+
+/// An open alert with a `body`.
+fn worded(id: &str, body: &str) -> Value {
+    let mut data = alert(id, "food", "open");
+    data["body"] = json!(body);
+    data
+}
+
+#[test]
+fn an_alert_keeps_its_body_and_the_bridges_resolving_names_the_character() {
+    let mut state = state();
+    let first = state.hello(at(0));
+    let open = worded("a:food:1", "18 left");
+    assert_eq!(
+        passed(state.alert(first, at(0), &open)).body.as_deref(),
+        Some("18 left")
+    );
+    let renewed = state.renewal(at(1200)).unwrap();
+    assert_eq!(renewed.body.as_deref(), Some("18 left"));
+    assert!(renewed.fields.is_empty());
+
+    let worse = passed(state.alert(first, at(1300), &worded("a:food:2", "None left")));
+    assert_eq!(worse.body.as_deref(), Some("None left"));
+    assert_eq!(
+        state.renewal(at(2500)).unwrap().body.as_deref(),
+        Some("None left")
+    );
+
+    state.ended(first, at(2501));
+    assert_eq!(told(&state.tick(at(2801))), [(WENT, Some(CHARACTER))]);
+
+    // Sent again after the bridge resolved it.
+    let second = state.hello(at(2900));
+    let again = passed(state.alert(second, at(2900), &worded("a:food:2", "None left")));
+    assert_eq!(again.body.as_deref(), Some("None left"));
+    assert!(again.id.starts_with("bridge-"));
+
+    // Not sent again after the next connection.
+    state.hello(at(3000));
+    assert_eq!(told(&state.tick(at(3030))), [(UNREPORTED, Some(CHARACTER))]);
+}
+
+#[test]
+fn a_repeat_after_a_restart_keeps_its_body() {
+    let mut state = state();
+    let connection = state.hello(at(0));
+    let open = worded("a:food:1", "18 left");
+    let again = passed(state.alert(connection, at(0), &open));
+    assert_eq!(again.body.as_deref(), Some("18 left"));
+    assert!(matches!(
+        state.alert(connection, at(1), &open),
+        Alert::Repeated
+    ));
+    let renewed = state.renewal(at(1200)).unwrap();
+    assert_eq!(without_id(&renewed), without_id(&again));
 }
 
 #[test]
@@ -438,7 +666,7 @@ fn what_is_no_longer_reported_is_not_renewed() {
     ));
     let (ticked, renewed) = run(&mut state, 21, 3600);
     assert_eq!(ticked.len(), 1);
-    assert_eq!(ticked[0].1.title, "No longer reported");
+    assert_eq!(ticked[0].1.title, "\u{2705} No longer reported");
     assert_eq!(names(&renewed), ["bank", "bank", "bank"]);
 }
 
@@ -450,7 +678,7 @@ fn what_was_resolved_as_the_game_went_is_not_renewed() {
     state.ended(first, at(10));
     let (ticked, renewed) = run(&mut state, 11, 400);
     assert_eq!(ticked.len(), 1);
-    assert_eq!(ticked[0].1.title, "The game is gone");
+    assert_eq!(ticked[0].1.title, "\u{1f4a4} The game is gone");
     assert!(renewed.is_empty());
 
     // One that opens afterwards shows that renewals still come.
