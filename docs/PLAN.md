@@ -82,7 +82,7 @@ Changed from the task's text, **Proposed**: the client is `hyper` itself and not
 
 ## Release and deploy the bridge
 
-The first real tag, the first deploy and the unit on the server are still to be tried, by the owner ([deploy/README.md](../deploy/README.md)).
+v0.1.0 was released and deployed on 2026-12-30, with the unit on the server installed as in [deploy/README.md](../deploy/README.md).
 
 - [x] `/healthz` answers JSON with the version, so that a deploy can tell the new program from the old one
 - [x] `release.yml`: a `v*` tag builds a static bridge and publishes a release
@@ -91,8 +91,10 @@ The first real tag, the first deploy and the unit on the server are still to be 
 
 ## 4. Set it up (the owner, no agent)
 
-- [ ] `ninja-notify` has a token for the bridge and a route for `melvor-idle-2`, with a Discord channel and an ntfy topic of its own
-- [ ] Run the bridge, install the mod with its settings, and see a real alert arrive
+- [x] `ninja-notify` has a token for the bridge and a route for `melvor-idle-2`, with a Discord channel and an ntfy topic of its own
+- [x] Run the bridge, install the mod with its settings, and see a real alert arrive (an idle alert, 2026-12-30)
+
+Every alert goes to Discord. Only `warn` and `error` also go to the phone, so farming, ranching and "has stopped" do not.
 
 ## 5. Status in Discord
 
