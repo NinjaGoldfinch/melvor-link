@@ -1,20 +1,23 @@
-//! The listener: what happens before the upgrade, one task for each WebSocket, and the program's loop.
-//! Anyone on the internet can get here, so nothing without the token changes anything.
+//! The listener: what happens before the upgrade, one task for each WebSocket, the route for Discord, and the
+//! program's loop. Anyone on the internet can get here, so nothing without the token changes anything.
 
+use crate::discord::{self, MAX_BODY};
 use crate::hub::{Hub, send_loop};
 use crate::log::{Log, LogLimit};
 use crate::players::{Connection, PlayerId, Players, Roster};
 use crate::queue::Queue;
-use crate::settings::PlayerToken;
+use crate::settings::{Discord, PlayerToken};
 use crate::state::Alert;
 use crate::{Message, Token, VERSION};
 use axum::Router;
-use axum::extract::State as Shares;
+use axum::body::Bytes;
+use axum::extract::rejection::BytesRejection;
 use axum::extract::ws::rejection::WebSocketUpgradeRejection;
 use axum::extract::ws::{CloseFrame, Message as Frame, WebSocket, WebSocketUpgrade};
+use axum::extract::{DefaultBodyLimit, State as Shares};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
-use axum::routing::get;
+use axum::routing::{get, post};
 use hyper_util::rt::TokioIo;
 use hyper_util::service::TowerToHyperService;
 use std::future::Future;
@@ -60,6 +63,8 @@ pub(crate) struct Inner {
 /// What every task shares. The lock is never held across an `await`.
 pub(crate) struct Shared {
     roster: Roster,
+    /// None when `/discord` is off.
+    discord: Option<Discord>,
     inner: Mutex<Inner>,
     pub(crate) wake: Notify,
     pub(crate) log: Log,
@@ -142,6 +147,7 @@ impl Bridge {
     pub fn new(
         token: Token,
         players: Vec<PlayerToken>,
+        discord: Option<Discord>,
         gone_after: Duration,
         started: Duration,
         log: Log,
@@ -168,6 +174,7 @@ impl Bridge {
                 start: Instant::now(),
                 stopping: watch::Sender::new(false),
                 roster,
+                discord,
                 seats,
                 mods: watch::Sender::new(()),
                 places: Arc::new(Semaphore::new(PLACES)),
@@ -215,10 +222,14 @@ impl Bridge {
     where
         S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
     {
-        let router = Router::new()
+        let mut router = Router::new()
             .route("/", get(upgrade))
-            .route("/healthz", get(healthz))
-            .with_state(self.shared.clone());
+            .route("/healthz", get(healthz));
+        if self.shared.discord.is_some() {
+            let route = post(interaction).layer(DefaultBodyLimit::max(MAX_BODY));
+            router = router.route("/discord", route);
+        }
+        let router = router.with_state(self.shared.clone());
         tokio::spawn(async move {
             let connection = hyper::server::conn::http1::Builder::new()
                 .max_buf_size(16384)
@@ -285,6 +296,49 @@ impl Bridge {
 async fn healthz() -> impl IntoResponse {
     let body = format!(r#"{{"ok":true,"version":"{VERSION}"}}"#);
     ([(header::CONTENT_TYPE, "application/json")], body)
+}
+
+/// A request of Discord's (see [`discord`]). It takes none of the places for a `hello` and changes nothing.
+async fn interaction(
+    Shares(shared): Shares<Arc<Shared>>,
+    headers: HeaderMap,
+    body: Result<Bytes, BytesRejection>,
+) -> Response {
+    // The rejection's own answer is not used: it says more than it needs to.
+    let body = match body {
+        Ok(body) => body,
+        Err(rejection) if rejection.status() == StatusCode::PAYLOAD_TOO_LARGE => {
+            return StatusCode::PAYLOAD_TOO_LARGE.into_response();
+        }
+        Err(_) => return StatusCode::BAD_REQUEST.into_response(),
+    };
+    // The route is there only with the settings.
+    let Some(settings) = &shared.discord else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    let now = shared.now();
+    let answer = {
+        let mut inner = shared.lock();
+        let answer = discord::answer(
+            settings,
+            &headers,
+            &body,
+            &shared.roster,
+            &inner.players,
+            now,
+        );
+        if let Some(line) = answer.line {
+            shared.ignore(&mut inner, line);
+        }
+        answer
+    };
+    match answer.body {
+        Some(body) => {
+            let json = [(header::CONTENT_TYPE, "application/json")];
+            (answer.status, json, body).into_response()
+        }
+        None => answer.status.into_response(),
+    }
 }
 
 async fn upgrade(

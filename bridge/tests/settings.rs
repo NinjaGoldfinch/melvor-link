@@ -1,6 +1,7 @@
 mod common;
 
-use common::{ALICE_TOKEN, BOB_TOKEN, MOD_TOKEN, NOTIFY_TOKEN};
+use common::{ALICE_ID, ALICE_TOKEN, BOB_TOKEN, MOD_TOKEN, NOTIFY_TOKEN, OWNER_ID, signing_key};
+use ed25519_dalek::VerifyingKey;
 use melvor_bridge::Token;
 use melvor_bridge::settings::{Settings, SettingsError};
 use std::ffi::OsString;
@@ -264,4 +265,141 @@ fn no_token_is_used_twice() {
         refused_as(&[list, alice, (BOB, Some(other))], BOB);
     }
     refused_as(&[list, alice, (BOB, Some(ALICE_TOKEN))], BOB);
+}
+
+const KEY: &str = "MELVOR_BRIDGE_DISCORD_PUBLIC_KEY";
+const OWNER_DISCORD: &str = "MELVOR_BRIDGE_DISCORD_OWNER";
+const ALICE_DISCORD: &str = "MELVOR_BRIDGE_PLAYER_ALICE_DISCORD";
+const BOB_DISCORD: &str = "MELVOR_BRIDGE_PLAYER_BOB_DISCORD";
+const BOB_ID: &str = "44444444444444444";
+
+fn public_key() -> String {
+    common::hex(signing_key().verifying_key().as_bytes())
+}
+
+/// Alice and bob with Discord, and these changes to it.
+fn discord<'a>(
+    key: &'a str,
+    changes: &[(&'a str, Option<&'a str>)],
+) -> Vec<(&'a str, Option<&'a str>)> {
+    let mut all = changes.to_vec();
+    all.extend([
+        (PLAYERS, Some("alice,bob")),
+        (ALICE, Some(ALICE_TOKEN)),
+        (BOB, Some(BOB_TOKEN)),
+        (KEY, Some(key)),
+        (OWNER_DISCORD, Some(OWNER_ID)),
+        (ALICE_DISCORD, Some(ALICE_ID)),
+        (BOB_DISCORD, Some(BOB_ID)),
+    ]);
+    all
+}
+
+#[test]
+fn the_discord_settings() {
+    assert!(read(&[]).unwrap().discord.is_none());
+    let key = public_key();
+    for text in [key.clone(), key.to_ascii_uppercase()] {
+        let settings = read(&discord(&text, &[])).unwrap().discord.unwrap();
+        assert_eq!(settings.public_key, signing_key().verifying_key());
+        let users: Vec<(u64, &str)> = settings.users.iter().map(|(id, n)| (*id, &n[..])).collect();
+        assert_eq!(
+            users,
+            [
+                (OWNER_ID.parse().unwrap(), "owner"),
+                (ALICE_ID.parse().unwrap(), "alice"),
+                (BOB_ID.parse().unwrap(), "bob"),
+            ]
+        );
+    }
+    // The line of a name that is not listed is not read.
+    let alone = [(KEY, Some(key.as_str())), (OWNER_DISCORD, Some(OWNER_ID))];
+    let mut changes = alone.to_vec();
+    changes.push((ALICE_DISCORD, Some("nonsense")));
+    assert_eq!(read(&changes).unwrap().discord.unwrap().users.len(), 1);
+    assert!(read(&[(ALICE_DISCORD, Some(ALICE_ID))]).is_ok());
+    for id in ["1", "18446744073709551615"] {
+        let mut changes = alone.to_vec();
+        changes[1].1 = Some(id);
+        assert!(read(&changes).is_ok(), "{id}");
+    }
+}
+
+#[test]
+fn bad_public_keys() {
+    let key = public_key();
+    for bad in [
+        "",
+        &key[..62],
+        &format!("{key}00"),
+        &format!("zz{}", &key[2..]),
+        &format!(" {}", &key[1..]),
+        // Not a point of the curve.
+        &format!("02{}", "0".repeat(62)),
+    ] {
+        refused_as(&discord(bad, &[]), KEY);
+    }
+}
+
+/// Keys under which a signature can be made up.
+#[test]
+fn weak_public_keys() {
+    let zeros = "0".repeat(62);
+    for weak in [
+        format!("01{zeros}"),
+        format!("00{zeros}"),
+        format!("ec{}7f", "f".repeat(60)),
+        "c7176a703d4dd84fba3c0b760d10670f2a2053fa2c39ccc64ec7fd7792ac037a".to_owned(),
+    ] {
+        let bytes: Vec<u8> = (0..32)
+            .map(|at| u8::from_str_radix(&weak[at * 2..at * 2 + 2], 16).unwrap())
+            .collect();
+        // It is a key, and only its weakness refuses it.
+        let parsed = VerifyingKey::from_bytes(&bytes.try_into().unwrap()).unwrap();
+        assert!(parsed.is_weak());
+        refused_as(&discord(&weak, &[]), KEY);
+    }
+}
+
+#[test]
+fn every_player_needs_an_id_of_their_own() {
+    let key = public_key();
+    for variable in [OWNER_DISCORD, ALICE_DISCORD, BOB_DISCORD] {
+        for bad in [
+            None,
+            Some(""),
+            Some("00000000000000000"),
+            Some("011111111111111111"),
+            Some("+11111111111111111"),
+            Some("-11111111111111111"),
+            Some(" 11111111111111111"),
+            Some("1111111111111111a"),
+            Some("18446744073709551616"),
+            Some("111111111111111111111"),
+        ] {
+            refused_as(&discord(&key, &[(variable, bad)]), variable);
+        }
+    }
+    // The later of the two is named.
+    refused_as(
+        &discord(&key, &[(ALICE_DISCORD, Some(OWNER_ID))]),
+        ALICE_DISCORD,
+    );
+    refused_as(
+        &discord(&key, &[(BOB_DISCORD, Some(ALICE_ID))]),
+        BOB_DISCORD,
+    );
+}
+
+#[test]
+fn no_id_without_the_public_key() {
+    refused_as(&[(OWNER_DISCORD, Some(OWNER_ID))], OWNER_DISCORD);
+    refused_as(
+        &[
+            (PLAYERS, Some("alice")),
+            (ALICE, Some(ALICE_TOKEN)),
+            (ALICE_DISCORD, Some(ALICE_ID)),
+        ],
+        ALICE_DISCORD,
+    );
 }

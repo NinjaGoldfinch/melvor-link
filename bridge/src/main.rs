@@ -60,6 +60,7 @@ fn start() -> Result<(), String> {
         let bridge = Bridge::new(
             settings.token,
             settings.players,
+            settings.discord,
             settings.gone_after,
             started,
             log,
