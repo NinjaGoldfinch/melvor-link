@@ -15,6 +15,7 @@ Statuses are as in docs/DESIGN.md. The numbers in task 1 are **Proposed**: they 
 - [x] `/status` has the owner's new layout with emojis, and says what was last done when the game is closed
 - [x] Open alerts expire at the hub after 2 hours and the bridge renews them, so that a restart leaves none behind
 - [x] The mods' reconnects are spread over 4 to 8 seconds, and the log says when the bridge restarts
+- [x] The mod has a release zip of its own, from `mod-v*` tags, with its own changelog and an announcement in Discord
 
 ## 1. Mod: alerts
 
@@ -112,5 +113,5 @@ Every alert goes to Discord. Only `warn` and `error` also go to the phone, so fa
 ## Later
 
 - **An unsafe fight:** warn when an enemy can kill from the health at which eating starts. `Enemy.Stats.MaxHit` is before armour, resistance and ward, and says nothing about special attacks, so it is not enough by itself.
-- **A public version (the owner is considering it):** each player gives the mod their own Discord webhook or ntfy address, so nobody needs the bridge or `ninja-notify`. Before the repository is public, move CI off the owner's runner.
+- **A public version (the owner is considering it):** each player gives the mod their own Discord webhook or ntfy address, so nobody needs the bridge or `ninja-notify`. Before the repository is public, move CI off the owner's runner: no pull request from a stranger may reach a self-hosted runner, and only the settings of the two runners and of GitHub can stop that, not a workflow file.
 - **Melvor Idle 1.**
