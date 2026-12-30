@@ -55,6 +55,8 @@ jobs:
           [[ $ahead == 0 ]] || refuse "the tag of this version is not on main"
 
   deploy:
+    # The ninja-admin panel reads the live version from this name, so keep its form.
+    name: Deploy ${{ inputs.version }} to ${{ inputs.env }}
     needs: guard
     runs-on: [self-hosted, linux, proxmox]
     environment: prod
