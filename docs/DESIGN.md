@@ -117,23 +117,38 @@ From the environment only. A missing or wrong value stops the start, with an err
 
 | Variable | What it is |
 |---|---|
-| `MELVOR_BRIDGE_TOKEN` | Required. The mod's token |
-| `MELVOR_BRIDGE_NOTIFY_TOKEN` | Required. The bridge's sender token for `ninja-notify`. Not the same as the mod's |
+| `MELVOR_BRIDGE_TOKEN` | Required. The token of the owner's mod |
+| `MELVOR_BRIDGE_NOTIFY_TOKEN` | Required. The bridge's sender token for `ninja-notify` |
 | `MELVOR_BRIDGE_NOTIFY_URL` | Required, such as `http://127.0.0.1:8490/v1/events`. Only `http://` to a loopback IP address, so no token crosses a network and the bridge needs no TLS library |
 | `MELVOR_BRIDGE_LISTEN` | Default `127.0.0.1:8790`. Loopback only |
 | `MELVOR_BRIDGE_GONE_SECONDS` | Default 300, from 120 to 86400. The mod can pause 60 seconds between attempts |
+| `MELVOR_BRIDGE_PLAYERS` | Optional. The other players' names, such as `alice,bob`: at most 15, with commas and no spaces. A name is 1 to 16 lower-case letters and digits, starts with a letter, is not `owner` and appears once |
+| `MELVOR_BRIDGE_PLAYER_<NAME>_TOKEN` | Required for each listed name, with the name in capitals. That player's token |
 
-A token is 32 to 1024 letters, digits and `-._~+/=`, and not the made-up one of the examples.
+A token is 32 to 1024 letters, digits and `-._~+/=`, and not the made-up one of the examples. All tokens differ, the one for `ninja-notify` included. The token line of a name that is not listed is not read.
+
+### Players
+
+The owner is the player of `MELVOR_BRIDGE_TOKEN`, named `owner`. The others are those of `MELVOR_BRIDGE_PLAYERS`.
+
+- **Agreed:** other players' alerts go nowhere for now. Only the owner's reach `ninja-notify`.
+- **Proposed:** the token in `hello` decides whose connection it is. The message and the mod are as for one player. The token is compared with every player's in constant time, without stopping at a match. A token of another length is answered early.
+- **Proposed:** each player has their own state, current connection and newest snapshot. A good `hello` replaces only the same player's older connection, and nothing a connection sends reads or changes anything of another player's.
+- **Proposed:** of another player only the newest snapshot and when a fresh one last came are kept. Their `event` messages are dropped without a log line. Nothing of theirs enters the queue: no alert, no `game.gone` and no resolving.
+- **Proposed:** the limits before `hello` are shared. The log lines about a player's connection and messages start with the player's name.
+
+What is said below under "What it sends to the hub" and "The same alert, and a game that goes" is about the owner's mod only, except what fresh means.
 
 ### Connections
 
 - The WebSocket is at `/`. `GET /healthz` answers JSON, `{"ok":true,"version":"0.1.0"}`, with the bridge's version. There is no other route, and nothing over HTTP shows the snapshot.
 - An `Origin` header gets 403. 16 connections may be without a good `hello`; the next gets 503.
 - The HTTP part has 10 seconds, at most 16 KB of headers and no keep-alive, and at most 64 connections are in it. More wait in the system's queue.
-- The `hello` (`v` 1, text, at most 4 KB) must come within 10 seconds of the upgrade. Anything else, or too slow, is closed with 1002; a wrong token with 1008; a replaced mod with 1000; a stopping bridge with 1001. After a close the bridge reads and drops for at most 5 seconds.
+- The `hello` (`v` 1, text, at most 4 KB) must come within 10 seconds of the upgrade. Anything else, or too slow, is closed with 1002; a wrong token with 1008; a replaced mod of the same player with 1000; a player with too many connections with 1013; a stopping bridge with 1001. After a close the bridge reads and drops for at most 5 seconds.
+- At most 4 connections of one player, the owner included, are alive after a good `hello`: the current one and those still being closed. A good `hello` of a player who has 4 is closed with 1013. It does not become current and changes nothing, and it keeps its place among the 16 until it has closed. The mod tries again after its usual pause.
 - A message or frame over 64 KB ends the connection. At most 64 KB waits to be written.
 - The bridge answers pings, sends one every 20 seconds and ends a connection on which nothing has arrived for 60.
-- After `hello`, what it cannot use is ignored, with a log line at most once a minute that repeats nothing of it. It sends no `request` yet.
+- After `hello`, what it cannot use is ignored, with a log line at most once a minute for each player that repeats nothing of it. It sends no `request` yet.
 
 ### What it sends to the hub
 
@@ -170,8 +185,14 @@ Read in `ninja-notify`'s code (commit 5bbcad2), not assumed:
 - Open alerts past 256 are passed on, but the bridge never resolves them.
 - The hub closes an alert that stays open for over 7 days.
 - If the bridge resolved an alert and then restarted, the mod's repeat has an id the hub knows, so it is dropped.
-- Two mods with the same token keep replacing each other.
-- Cloudflare ends the encryption and can read the mod's token. A program on the server that listens on the bridge's or the hub's port while that one is down gets the token sent there.
+- Two mods with the same token, so of one player, keep replacing each other. Those of different players do not.
+- A player whose token leaks can have their status faked, and nothing else.
+- The players' state is lost at a restart, as the owner's is.
+- The owner's snapshot is kept parsed, which can take about 9 MB for a 64 KB message. Each other player's is kept as text, up to about 250 KB.
+- Each player has at most 4 connections alive, and each can hold 64 KB of an unfinished message and 64 KB that waits to be written.
+- A player with a token can keep the bridge busy: every message is parsed before anything else, a 64 KB message can take about 9 MB for a moment, and the bridge has one thread.
+- The lines for a connection and its end are not limited. A player who connects in a loop writes two lines each time, and journald by default drops a unit's lines past 10,000 in 30 seconds (read in the defaults of systemd 255, not on the server), so such a flood can hide other lines. The flood itself carries the player's name.
+- Cloudflare ends the encryption and can read every player's token. A program on the server that listens on the bridge's or the hub's port while that one is down gets the tokens sent there.
 - A panic stops the bridge. What was in memory is lost, and the service manager must start it again.
 
 ### Release and deploy
@@ -189,7 +210,7 @@ Accepted limits. What is said about `ninja-actions` was read there (commit 9d6ce
 - Read in `infra/runner-add.sh`: that machine runs one runner for each of the owner's repositories, all as the one user `runner`. So another repository's build can reach this one's key, and a build here can reach theirs.
 - `ngf-ci-ca1` now also runs a pull request's release scripts and smoke test. This repository's workflows never give it the deploy key or a token that can write to the repository. A branch's own workflow can ask for a write token on any runner, which is the same gap as a branch naming `proxmox`.
 - A tag's gate also runs on `ngf-ci-ca1`, so code left there by a pull request can make it pass falsely. `release` publishes only the tarball whose digest `build` gave as its output: another job can replace the artifact but cannot set that output. This was reasoned from GitHub's documentation and not tried.
-- What the key gives: any uploaded release runs as the unit's user, inside the unit's limits, with both tokens. It cannot change the unit or the environment file. That is why both are installed by hand and never deployed.
+- What the key gives: any uploaded release runs as the unit's user, inside the unit's limits, with all its tokens. It cannot change the unit or the environment file. That is why both are installed by hand and never deployed.
 - `ninja-actions` is followed by a moving tag: whoever can move `v1` there gets the key at the next deploy.
 
 ## Read in the game's code (save version 0.11.9)

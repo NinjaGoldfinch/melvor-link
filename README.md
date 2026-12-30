@@ -68,11 +68,13 @@ It runs on the same server as `ninja-notify`. It builds and runs on Linux only. 
 
 | Variable | Value |
 |---|---|
-| `MELVOR_BRIDGE_TOKEN` | the mod's token, the same as `token` in the mod's settings |
+| `MELVOR_BRIDGE_TOKEN` | the token of the owner's mod, the same as `token` in that mod's settings |
 | `MELVOR_BRIDGE_NOTIFY_TOKEN` | the bridge's sender token for `ninja-notify` |
 | `MELVOR_BRIDGE_NOTIFY_URL` | `http://127.0.0.1:8490/v1/events`: `http://` to the same computer only |
 | `MELVOR_BRIDGE_LISTEN` | optional, `127.0.0.1:8790` |
 | `MELVOR_BRIDGE_GONE_SECONDS` | optional, 300: how long without a new snapshot until the game counts as gone |
+| `MELVOR_BRIDGE_PLAYERS` | optional, the other players' names, such as `alice,bob` |
+| `MELVOR_BRIDGE_PLAYER_<NAME>_TOKEN` | the token of each listed player, with the name in capitals |
 
 Tokens go in a file, never in a typed command: a command line shows in the process list and stays in the shell's history. First make the file empty and readable by its owner only, then put the values in with an editor:
 
@@ -86,7 +88,17 @@ MELVOR_BRIDGE_NOTIFY_TOKEN=example-token-not-real
 MELVOR_BRIDGE_NOTIFY_URL=http://127.0.0.1:8490/v1/events
 ```
 
-The tokens above are made up, and the bridge refuses that value. A token is 32 to 1024 letters, digits and `-._~+/=`, and the two must differ; `openssl rand -hex 32` makes one. Then:
+The tokens above are made up, and the bridge refuses that value. A token is 32 to 1024 letters, digits and `-._~+/=`, and all must differ; `openssl rand -hex 32` makes one.
+
+Other people can use the same bridge, each with a token of their own. A name is 1 to 16 lower-case letters and digits and starts with a letter; at most 15 are listed, and the owner is not one of them. Their alerts go nowhere for now: only the owner's reach `ninja-notify`. For two of them the file also has:
+
+```sh
+MELVOR_BRIDGE_PLAYERS=alice,bob
+MELVOR_BRIDGE_PLAYER_ALICE_TOKEN=example-token-not-real
+MELVOR_BRIDGE_PLAYER_BOB_TOKEN=example-token-not-real
+```
+
+Then:
 
 ```sh
 cargo build --release -p melvor-bridge

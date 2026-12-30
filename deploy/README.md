@@ -121,6 +121,46 @@ It refuses a tag that is not on `main`. The server unpacks the release, points `
 
 To roll back, deploy an older tag. The server keeps the last five releases.
 
+## Adding a player
+
+Each other player has a name and a token of their own. Their alerts go nowhere for now ([docs/DESIGN.md](../docs/DESIGN.md#players)). This needs a release newer than v0.1.0, which ignores these variables and refuses the player's token.
+
+On the server, as root. The example adds `alice`.
+
+1. Make the token and add its line to the environment file:
+
+   ```sh
+   ( umask 077; t=$(openssl rand -hex 32) && printf '\nMELVOR_BRIDGE_PLAYER_ALICE_TOKEN=%s\n' "$t" >> /etc/melvor-bridge/env )
+   ```
+
+   `printf` is part of the shell, so the token is in no program's arguments, and it does not show on the screen. Nothing is written if no token was made. The line starts on a line of its own, and a blank line does no harm. Make every token with this same command, so that all have one length.
+
+2. In the editor, set `MELVOR_BRIDGE_PLAYERS=alice`, or add `,alice` to the list that is there, with no spaces.
+
+   ```sh
+   editor /etc/melvor-bridge/env
+   ```
+
+3. Restart, and look at once. A wrong value stops the start, for the owner's alerts too, and the log names the variable.
+
+   ```sh
+   systemctl restart melvor-bridge
+   systemctl status melvor-bridge
+   journalctl -u melvor-bridge -n 20
+   ```
+
+4. Give the token and the `wss://` address to that person privately: never in a channel, a ticket or this repository, and never the owner's token. To read that one line back, which shows the token on the screen:
+
+   ```sh
+   grep '^MELVOR_BRIDGE_PLAYER_ALICE_TOKEN=' /etc/melvor-bridge/env
+   ```
+
+   They put both in the mod's settings file.
+
+To remove a player, take the name out of the list (or remove the `MELVOR_BRIDGE_PLAYERS` line when it was the last one), delete the token's line and restart. Their mod is then refused and keeps trying about once a minute, which shows in the log as `A token was refused.`. A token line with a name that is not in the list is not read.
+
+To replace a leaked token, delete its line, add a new one with the command of step 1 and restart.
+
 ## The log
 
 On the server:
