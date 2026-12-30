@@ -2,7 +2,7 @@
   <PropertyGroup>
     <AssemblyName>MelvorLink</AssemblyName>
     <RootNamespace>MelvorLink</RootNamespace>
-    <Version>0.1.0</Version>
+    <Version>0.2.0</Version>
     <GenerateDependencyFile>false</GenerateDependencyFile>
     <DebugType>none</DebugType>
     <GameData>$(GameDir)/data_GamesByMalcs.Melvor2_windows_x86_64</GameData>

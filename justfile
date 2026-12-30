@@ -18,7 +18,7 @@ setup:
     dotnet restore MelvorLink.slnx --locked-mode
 
 # The gate. Needs no network once `just setup` has run.
-check: check-bridge check-mod no-game-files
+check: check-bridge check-mod check-mod-release no-game-files
     @echo "all gates passed"
 
 check-bridge:
@@ -31,6 +31,10 @@ check-mod:
     dotnet format whitespace . --folder --verify-no-changes
     dotnet build MelvorLink.slnx --no-restore {{flags}}
     dotnet test mod/Core.Tests --no-build --no-restore -c Release
+
+# What the mod's release scripts accept and refuse, so that a mistake shows before a tag.
+check-mod-release:
+    scripts/mod-release-test.sh
 
 # The game's DLLs must never be committed.
 no-game-files:

@@ -350,7 +350,7 @@ Read in `ninja-notify`'s code (commit 5bbcad2: `incidents.rs`, `outbox.rs`, `con
 Accepted limits. What is said about `ninja-actions` was read there (commit 9d6ce2f, its `v1` tag, on 2026-12-30), not assumed.
 
 - Whoever can start `deploy.yml` on `main` can run any release with the bridge's tokens. GitHub does not enforce an environment's reviewers on a private repository on the owner's plan.
-- Pull requests, Dependabot's included, are built on `ngf-ci-ca1`. These workflows use the runner `proxmox` only for a `v*` tag and for a deploy, so it builds only what the owner has merged and tagged. `release.yml` does not itself check that a tag is on `main`: that rests on only the owner making `v*` tags, and `deploy.yml` refuses a tag that is not on `main`.
+- Pull requests, Dependabot's included, are built on `ngf-ci-ca1`. These workflows use the runner `proxmox` only for a `v*` tag, a `mod-v*` tag and a deploy, so it builds only what the owner has merged and tagged. For the mod it builds nothing: it publishes and announces. `release.yml` does not itself check that a tag is on `main`: that rests on only the owner making `v*` tags, and `deploy.yml` refuses a tag that is not on `main`.
 - Still open: any branch of this repository can carry a workflow that names `proxmox`, and it runs when the branch is pushed, before anyone has read it. Nothing in this repository can stop that. It can only be closed on the runner itself, and that is not done.
 - A merged crate's build script still runs on `proxmox` at a tag build, as the same lasting user that holds the write token in `release` (`contents: write`) and the key at the next deploy. It can leave changes in that user's home, which lasts between jobs (unpacked crate sources, which cargo does not check again, rustup, programs on `PATH`, the runner's own files), and so reach a later release's binary, the token and the key. This repository's pull requests were built there until this change, and the machine has not been cleaned since.
 - Read in `infra/runner-add.sh`: that machine runs one runner for each of the owner's repositories, all as the one user `runner`. So another repository's build can reach this one's key, and a build here can reach theirs.
@@ -358,6 +358,25 @@ Accepted limits. What is said about `ninja-actions` was read there (commit 9d6ce
 - A tag's gate also runs on `ngf-ci-ca1`, so code left there by a pull request can make it pass falsely. `release` publishes only the tarball whose digest `build` gave as its output: another job can replace the artifact but cannot set that output. This was reasoned from GitHub's documentation and not tried.
 - What the key gives: any uploaded release runs as the unit's user, inside the unit's limits, with all its tokens. It cannot change the unit or the environment file. That is why both are installed by hand and never deployed.
 - `ninja-actions` is followed by a moving tag: whoever can move `v1` there gets the key at the next deploy.
+
+### The mod's release
+
+**Agreed.** There are two kinds of tag. A `v*` tag releases the programs on the server. A `mod-v*` tag releases the mod, which has its own version. The mod, the bot and the bridge each have a changelog of their own, and a change to one never shows in another's. Only the mod's and the bot's are announced in Discord, never the bridge's. The mod's is `mod/CHANGELOG.md`.
+
+**Proposed.** A `mod-v*` tag, which must be `mod-v` and `<Version>` in `mod/Plugin/MelvorLink.csproj`, runs the gate, builds the mod on `ngf-ci-ca1` and publishes a release with `MelvorLink-<version>.zip` and `SHA256SUMS`, with the version's section of the changelog as its notes and without becoming the latest release. The zip is extracted into the game folder and holds `mods/MelvorLink/` with the mod's two DLLs, `README.txt` and `LICENSE.txt`. The packaging script fails when the build leaves any other file, so no DLL of the game, Godot or the loader can be in it, and when a DLL holds the path of the build folder. The job `announce` then posts the notes to a Discord channel, through a webhook in the environment `announce`.
+
+Players update by hand, so **the bridge must keep taking messages from an older mod**. A change that needs a newer bridge is deployed there before the mod is released.
+
+Read in the loader's source (0.3.2): it loads every `.dll` directly in `mods` or one folder below it and ignores other files. It writes `Mod loaded: MelvorLink 0.2.0 (MelvorLink.dll)` with the first three parts of the DLL's version. It has no updater. Its guide for mod authors asks for a plain zip to extract into the game folder, with no installer, `.exe` or `.bat`.
+
+Tried on 2026-12-31, on Linux: a Release build of `mod/Plugin` with `-p:DebugType=none` and `-p:GenerateDependencyFile=false` leaves exactly the two DLLs, and two clean builds in the same folder gave the same bytes. Without those two switches the folder also gets a `.pdb` and a `.deps.json`, and `MelvorLink.Core.dll` holds the build folder's path. MSBuild's `ZipDirectory` task makes the zip, so no `zip` program is needed.
+
+Accepted limits.
+
+- The zip is built on `ngf-ci-ca1`, where pull requests are built too, so code left there by one could change a mod's release. The digest protects the zip and the notes only between the jobs.
+- The `if:` that skips a fork's pull request is no protection by itself: a fork's pull request can change the workflow it runs.
+- `mod-release.yml` does not check that a tag is on `main`, as `release.yml` does not. That rests on the tag rule alone. The rule `Release tags` must cover `mod-v*` before the webhook's address is stored: the environment `announce` admits any `mod-v*` tag, and a tag runs the workflow file of its own commit.
+- The webhook's address can be read by whatever runs as the shared user on `proxmox`. It lets its holder post in that one channel.
 
 ## Read in the game's code (save version 0.11.9)
 

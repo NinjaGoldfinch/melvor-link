@@ -1,0 +1,193 @@
+# A `mod-v*` tag builds the mod, publishes a GitHub release with its zip and announces it in Discord.
+# A pull request that touches what that release is made of runs the build job only, which publishes nothing.
+name: mod-release
+
+on:
+  push:
+    tags: ['mod-v*']
+  pull_request:
+    paths:
+      - .github/workflows/mod-release.yml
+      - scripts/mod-package.sh
+      - scripts/changelog-section.sh
+      - scripts/mod-release-test.sh
+      - mod/**
+      - Directory.Build.props
+      - global.json
+
+permissions:
+  contents: read
+
+# Never cancels a tag's run: a cancelled `gh release create` can leave a draft release.
+concurrency:
+  group: mod-release-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+defaults:
+  run:
+    # With `pipefail`.
+    shell: bash
+
+jobs:
+  ci:
+    if: github.event_name == 'push'
+    uses: ./.github/workflows/ci.yml
+
+  build:
+    # A fork's pull request is skipped. This is no protection by itself: docs/DESIGN.md says why.
+    if: github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository
+    # ngf-ci-ca1 for both events: only it has the .NET 10 SDK and /opt/melvor-refs.
+    runs-on: [self-hosted, linux, ci]
+    timeout-minutes: 20
+    outputs:
+      sha256: ${{ steps.package.outputs.sha256 }}
+      notes_sha256: ${{ steps.package.outputs.notes_sha256 }}
+    steps:
+      - name: The runner has what the build needs
+        run: |
+          dotnet --version || { echo "::error::the .NET 10 SDK is missing on this runner"; exit 1; }
+          test -r /opt/melvor-refs/data_GamesByMalcs.Melvor2_windows_x86_64/GamesByMalcs.Melvor2.dll \
+            || { echo "::error::/opt/melvor-refs is missing on this runner"; exit 1; }
+          missing=0
+          for tool in shellcheck od iconv; do
+            command -v "$tool" > /dev/null || { echo "::error::$tool is missing on this runner"; missing=1; }
+          done
+          exit "$missing"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # `just check` does not build for these, so the path check is tried here.
+      - name: The release scripts refuse wrong input
+        run: |
+          shellcheck scripts/mod-package.sh scripts/changelog-section.sh scripts/mod-release-test.sh
+          scripts/mod-release-test.sh
+          scripts/mod-release-test.sh paths
+      - name: Package
+        id: package
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          # The workspace can hold files from an earlier job.
+          rm -rf -- dist
+          if [[ $GITHUB_EVENT_NAME != push ]]; then
+            scripts/mod-package.sh dist
+            exit 0
+          fi
+          scripts/mod-package.sh dist "$TAG"
+          scripts/changelog-section.sh mod/CHANGELOG.md "${TAG#mod-v}" > dist/notes.md
+          # `release` and `announce` take only files with these digests: another job can replace the artifact.
+          export LC_ALL=C
+          digest() {
+            local sum
+            sum=$(sha256sum "$1")
+            sum=${sum%% *}
+            [[ $sum =~ ^[0-9a-f]{64}$ ]] || { echo "::error::the SHA-256 of $1 cannot be read" >&2; return 1; }
+            echo "$sum"
+          }
+          zip=$(digest "dist/MelvorLink-${TAG#mod-v}.zip")
+          notes=$(digest dist/notes.md)
+          echo "sha256=$zip" >> "$GITHUB_OUTPUT"
+          echo "notes_sha256=$notes" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: github.event_name == 'push'
+        with:
+          name: mod-release
+          path: |
+            dist/MelvorLink-*.zip
+            dist/SHA256SUMS
+            dist/notes.md
+          if-no-files-found: error
+
+  release:
+    if: github.event_name == 'push'
+    needs: [ci, build]
+    runs-on: [self-hosted, linux, proxmox]
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - name: Clear what an earlier job left
+        run: rm -rf -- "$RUNNER_TEMP/mod-release"
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: mod-release
+          path: ${{ runner.temp }}/mod-release
+      - name: Check the files and publish them
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+          BUILD_SHA256: ${{ needs.build.outputs.sha256 }}
+          NOTES_SHA256: ${{ needs.build.outputs.notes_sha256 }}
+        run: |
+          export LC_ALL=C
+          [[ $TAG =~ ^mod-v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]] \
+            || { echo "::error::the tag is not like mod-v1.2.3"; exit 1; }
+          version=${TAG#mod-v}
+          cd "$RUNNER_TEMP/mod-release"
+          asset=MelvorLink-$version.zip
+          sums=$(< SHA256SUMS)
+          [[ $BUILD_SHA256 =~ ^[0-9a-f]{64}$ && $sums == "$BUILD_SHA256  $asset" ]] \
+            || { echo "::error::SHA256SUMS is not the one zip with the digest that build gave"; exit 1; }
+          sha256sum --check --strict SHA256SUMS
+          sum=$(sha256sum notes.md)
+          [[ $NOTES_SHA256 =~ ^[0-9a-f]{64}$ && ${sum%% *} == "$NOTES_SHA256" ]] \
+            || { echo "::error::the notes do not match the digest that build gave"; exit 1; }
+          # An existing release makes this fail. Nothing here overwrites or deletes one. Not the latest: that
+          # stays the server's release.
+          gh release create "$TAG" "$asset" SHA256SUMS --repo "$REPO" --verify-tag --latest=false \
+            --title "Mod $version" --notes-file notes.md
+
+  announce:
+    if: github.event_name == 'push'
+    needs: [build, release]
+    runs-on: [self-hosted, linux, proxmox]
+    timeout-minutes: 5
+    # Holds DISCORD_ANNOUNCE_WEBHOOK.
+    environment: announce
+    permissions: {}
+    steps:
+      - name: Clear what an earlier job left
+        run: rm -rf -- "$RUNNER_TEMP/mod-announce"
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: mod-release
+          path: ${{ runner.temp }}/mod-announce
+      - name: Post the notes to Discord
+        env:
+          WEBHOOK: ${{ secrets.DISCORD_ANNOUNCE_WEBHOOK }}
+          REPO: ${{ github.repository }}
+          SERVER: ${{ github.server_url }}
+          PRIVATE: ${{ github.event.repository.private }}
+          TAG: ${{ github.ref_name }}
+          NOTES_SHA256: ${{ needs.build.outputs.notes_sha256 }}
+        run: |
+          export LC_ALL=C
+          # The address is a secret: jq and curl do not get it in their environment or their arguments.
+          export -n WEBHOOK
+          if [[ -z $WEBHOOK ]]; then
+            echo "DISCORD_ANNOUNCE_WEBHOOK is not set: nothing is announced"
+            exit 0
+          fi
+          # Nothing else, so that no quote or line break reaches curl's config.
+          [[ $WEBHOOK =~ ^https://((ptb|canary)\.)?discord(app)?\.com/api/webhooks/[0-9]+/[A-Za-z0-9_-]+$ ]] \
+            || { echo "::error::DISCORD_ANNOUNCE_WEBHOOK is not a Discord webhook's address"; exit 1; }
+          [[ $TAG =~ ^mod-v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]] \
+            || { echo "::error::the tag is not like mod-v1.2.3"; exit 1; }
+          cd "$RUNNER_TEMP/mod-announce"
+          sum=$(sha256sum notes.md)
+          [[ $NOTES_SHA256 =~ ^[0-9a-f]{64}$ && ${sum%% *} == "$NOTES_SHA256" ]] \
+            || { echo "::error::the notes do not match the digest that build gave"; exit 1; }
+          # The title links to the release only when anyone can open it.
+          jq -n --arg title "Mod ${TAG#mod-v}" --arg url "$SERVER/$REPO/releases/tag/$TAG" \
+            --arg private "$PRIVATE" --rawfile notes notes.md \
+            '{embeds: [{title: $title, description: $notes} + (if $private == "false" then {url: $url} else {} end)],
+              allowed_mentions: {parse: []}}' > payload.json
+          # -q first: no .curlrc of this shared user. `wait=true`: Discord answers once it has the message.
+          status=$(printf 'url = "%s?wait=true"\n' "$WEBHOOK" \
+            | curl -q --silent --proto '=https' --max-time 20 --config - \
+              --header 'Content-Type: application/json' --data-binary @payload.json \
+              --output /dev/null --write-out '%{http_code}') \
+            || { code=$?; echo "::error::the post failed: curl exited with $code"; exit 1; }
+          [[ $status =~ ^2[0-9][0-9]$ ]] || { echo "::error::Discord answered $status"; exit 1; }
+          echo "announced Mod ${TAG#mod-v}"

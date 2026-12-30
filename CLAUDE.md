@@ -10,6 +10,7 @@
 - A handler of a game event never throws, never blocks and can run on the game's background thread.
 - The mod only reads. No message may change the game.
 - Compare ids, never names: names are translated.
+- A pull request that changes what a player sees in the mod adds a line to `mod/CHANGELOG.md`.
 - A change to a message changes `contract/examples` in the same pull request, so both sides' tests see it.
 - Tests use no network and do not sleep.
 - British spelling. No AI attribution in commits, pull requests or documents.

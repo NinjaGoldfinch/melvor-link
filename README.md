@@ -32,11 +32,24 @@ The plugin compiles against three DLLs in `/opt/melvor-refs`: a reference copy o
 
 `release.yml` builds and publishes a tag's release, and `deploy.yml` runs the deploys, on a second runner, with the labels `self-hosted`, `linux` and `proxmox`: Debian 13 on x86_64, with rustup, `musl-tools`, `jq`, `gh`, `file`, `curl` and `shellcheck`, a user without sudo, and no .NET.
 
-Keep this repository private. A public one would let a stranger's pull request run code on a runner.
+`mod-release.yml` makes the mod's release. Its build job runs on `ngf-ci-ca1`, for a `mod-v*` tag and for a pull request that touches what the mod's release is made of, which publishes nothing. For a tag only, its `release` and `announce` jobs run on the `proxmox` runner.
+
+Keep this repository private. A public one would let a stranger's pull request run code on a runner. [docs/PLAN.md](docs/PLAN.md#later) has what must come first.
 
 ## Installing on the PC
 
-Needs the .NET 10 SDK and Melvor Mod Loader. Close the game first.
+Needs Melvor Mod Loader.
+
+1. Close the game.
+2. Download `MelvorLink-<version>.zip` from the newest release named `Mod <version>`.
+3. Extract it into the game folder, so that the files are in `mods\MelvorLink`. To update, extract the newer zip over the old files.
+4. Start the game, and look for `Mod loaded: MelvorLink <version>` in `MelvorModLoader.log` in the game folder.
+
+The settings stay through an update, because they are outside the game's folder.
+
+### Building it yourself
+
+Needs the .NET 10 SDK too. Close the game first.
 
 ```powershell
 dotnet build mod/Plugin -c Release -p:Install=true -p:GameDir="G:\SteamLibrary\steamapps\common\Melvor Idle 2"
@@ -61,6 +74,22 @@ The mod reads `%APPDATA%\MelvorLink\settings.json` once, when it loads. Make the
 - `alerts` can be left out. [docs/DESIGN.md](docs/DESIGN.md#settings-file) lists every number with its range.
 
 The file is outside the game's folder, so the mod folder can be shared without the token. Without the file the mod only logs. Errors in it are written to `MelvorModLoader.log`.
+
+## Releasing the mod
+
+The mod has its own version and tags, apart from the bridge's.
+
+1. In a pull request, rename `## Unreleased` in `mod/CHANGELOG.md` to the new version, such as `## 0.3.0`, and raise `<Version>` in `mod/Plugin/MelvorLink.csproj` to it. Run `scripts/changelog-section.sh mod/CHANGELOG.md 0.3.0` there: it prints the release's notes, or says what is wrong.
+2. Merge it.
+3. Tag that commit on `main` and push the tag: `git tag mod-v0.3.0 && git push origin mod-v0.3.0`.
+
+`mod-release.yml` then publishes the release, which GitHub does not mark as the latest, and posts its notes to Discord. Running its `announce` job again posts again. A failed run can leave a draft release: delete it by hand before running it again.
+
+Before the first tag, on GitHub, in this order:
+
+1. Make the rule `Release tags` cover `mod-v*`. This must hold before the secret is stored: a tag runs the workflow file of its own commit, so until then anyone who can push a tag can read the webhook's address and get the job with `contents: write`.
+2. Make the environment `announce`, limited to the tags `mod-v*` and the branch `main`. Make it before the first run: GitHub otherwise makes it by itself, without limits.
+3. Only then put the address of a Discord webhook in it as the secret `DISCORD_ANNOUNCE_WEBHOOK`, in the browser. Without the secret nothing is announced.
 
 ## Running the bridge
 
