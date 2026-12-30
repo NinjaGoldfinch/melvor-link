@@ -18,6 +18,18 @@ fn every_example_comes_out_without_a_null() {
         if message["type"] != "event" {
             continue;
         }
+        let raw_fields = message["data"]["fields"]
+            .as_object()
+            .expect("example fields must be an object");
+        for (key, value) in raw_fields {
+            assert!(
+                matches!(
+                    value,
+                    Value::String(_) | Value::Number(_) | Value::Bool(_) | Value::Null
+                ),
+                "unexpected field type for {key}: {value}"
+            );
+        }
         let event = built(&message["data"]);
         assert!(!has_null(&event));
         for key in [
@@ -34,7 +46,7 @@ fn every_example_comes_out_without_a_null() {
         }
         seen += 1;
     }
-    assert_eq!(seen, 3);
+    assert_eq!(seen, 5);
 }
 
 #[test]
@@ -79,6 +91,65 @@ fn food_that_is_no_longer_low() {
             "occurred_at": "2026-12-29T07:02:00+13:00"
         })
     );
+}
+
+#[test]
+fn supply_that_is_low_and_resolved() {
+    assert_eq!(
+        built(&example("supply-low-event.json")["data"]),
+        json!({
+            "v": 1,
+            "id": "a1b2:supply:5",
+            "service": "melvor-idle-2",
+            "kind": "activity.supply_low",
+            "severity": "warn",
+            "state": "open",
+            "dedupe_key": "melvor-idle-2:ExampleCharacter:supply",
+            "expires_in_seconds": 604800,
+            "title": "Low Example Trap: 20 left",
+            "fields": {
+                "character": "ExampleCharacter",
+                "item_id": "MelvorBase:ExampleTrap",
+                "item": "Example Trap",
+                "quantity": 20,
+                "runs_out_at": "2026-12-29T08:55:00+13:00"
+            },
+            "occurred_at": "2026-12-29T08:30:00+13:00"
+        })
+    );
+
+    assert_eq!(
+        built(&example("supply-resolved-event.json")["data"]),
+        json!({
+            "v": 1,
+            "id": "a1b2:supply:6",
+            "service": "melvor-idle-2",
+            "kind": "activity.supply_low",
+            "severity": "warn",
+            "state": "resolved",
+            "dedupe_key": "melvor-idle-2:ExampleCharacter:supply",
+            "title": "Example Trap is no longer low",
+            "fields": {
+                "character": "ExampleCharacter",
+                "item_id": "MelvorBase:ExampleTrap",
+                "item": "Example Trap",
+                "quantity": 500,
+                "runs_out_at": "2026-12-29T18:57:00+13:00"
+            },
+            "occurred_at": "2026-12-29T08:32:00+13:00"
+        })
+    );
+
+    let mut no_longer_used = example("supply-resolved-event.json")["data"].clone();
+    no_longer_used["title"] = json!("Example Trap is no longer used");
+    no_longer_used["fields"]["quantity"] = Value::Null;
+    no_longer_used["fields"]["runs_out_at"] = Value::Null;
+    let built_unused = built(&no_longer_used);
+    let fields = built_unused["fields"].as_object().unwrap();
+    assert!(!fields.contains_key("quantity"));
+    assert!(!fields.contains_key("runs_out_at"));
+    assert_eq!(fields["item_id"], "MelvorBase:ExampleTrap");
+    assert_eq!(fields["item"], "Example Trap");
 }
 
 #[test]

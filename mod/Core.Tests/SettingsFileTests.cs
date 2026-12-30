@@ -66,10 +66,15 @@ public sealed class SettingsFileTests : IDisposable
                 BankResolveFree = 24,
             },
             loaded.Alerts);
-        // A new number of AlertSettings needs a key, and a line above.
+        // A new number of AlertSettings needs a key, and a line above (except SupplyArmTime, which is not in the file).
         var defaults = new AlertSettings();
         foreach (PropertyInfo property in typeof(AlertSettings).GetProperties())
-            Assert.NotEqual(property.GetValue(defaults), property.GetValue(loaded.Alerts));
+        {
+            if (property.Name == nameof(AlertSettings.SupplyArmTime))
+                Assert.Equal(property.GetValue(defaults), property.GetValue(loaded.Alerts));
+            else
+                Assert.NotEqual(property.GetValue(defaults), property.GetValue(loaded.Alerts));
+        }
     }
 
     [Fact]

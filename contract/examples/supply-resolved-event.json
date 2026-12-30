@@ -1,0 +1,22 @@
+{
+  "v": 1, "type": "event", "id": "m-1049", "session": "a1b2",
+  "sent_at": "2026-12-29T08:32:00+13:00",
+  "data": {
+    "v": 1,
+    "id": "a1b2:supply:6",
+    "service": "melvor-idle-2",
+    "kind": "activity.supply_low",
+    "severity": "warn",
+    "state": "resolved",
+    "dedupe_key": "melvor-idle-2:ExampleCharacter:supply",
+    "title": "Example Trap is no longer low",
+    "fields": {
+      "character": "ExampleCharacter",
+      "item_id": "MelvorBase:ExampleTrap",
+      "item": "Example Trap",
+      "quantity": 500,
+      "runs_out_at": "2026-12-29T18:57:00+13:00"
+    },
+    "occurred_at": "2026-12-29T08:32:00+13:00"
+  }
+}
