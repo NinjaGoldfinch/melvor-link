@@ -747,6 +747,23 @@ async fn an_open_alert_of_the_owners_is_renewed() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn many_due_at_once_are_renewed_one_for_each_tick() {
+    let rig = Rig::new();
+    let mut mod_ = rig.connect().await;
+    for number in 0..30 {
+        let data = alert(&format!("a:x:{number}"), &format!("n{number}"), "open");
+        send(&mut mod_, event(data)).await;
+    }
+    stay(&mut mod_, 1195).await;
+    assert_eq!(rig.count("Renewed"), 0);
+    stay(&mut mod_, 15).await;
+    let renewed = rig.count("Renewed");
+    assert!((1..30).contains(&renewed), "{renewed}");
+    stay(&mut mod_, 30).await;
+    assert_eq!(rig.count("Renewed"), 30);
+}
+
+#[tokio::test(start_paused = true)]
 async fn a_renewal_does_not_log_what_is_no_kind() {
     let rig = Rig::new();
     let mut mod_ = rig.connect().await;
