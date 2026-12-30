@@ -137,6 +137,11 @@ public class CoreTests
         });
         Assert.Single(feedOpened);
 
+        // 08:40:00: thieving death -> death:9.
+        IReadOnlyList<AlertEvent> thievingDied = alerts.Died(
+            new Death(At(8, 40), "ExampleCharacter", "MelvorBase:ExampleGloves", 1, "Example Gloves", DeathPlace.Thieving));
+        Assert.Single(thievingDied);
+
         AssertMatchesExample("food-low-event.json", opened[0]);
         AssertMatchesExample("food-out-event.json", worsened[1]);
         AssertMatchesExample("food-resolved-event.json", resolved[0]);
@@ -144,6 +149,7 @@ public class CoreTests
         AssertMatchesExample("supply-low-event.json", supplyOpened[0]);
         AssertMatchesExample("supply-resolved-event.json", supplyResolved[0]);
         AssertMatchesExample("feed-low-event.json", feedOpened[0]);
+        AssertMatchesExample("thieving-death-event.json", thievingDied[0]);
     }
 
     static void AssertMatchesExample(string filename, AlertEvent actual)

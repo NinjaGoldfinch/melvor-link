@@ -4,7 +4,10 @@ using GamesByMalcs.Melvor2;
 using GamesByMalcs.Melvor2.Components.Actions;
 using GamesByMalcs.Melvor2.Components.Equipment;
 using GamesByMalcs.Melvor2.Components.Inventories;
+using GamesByMalcs.Melvor2.Components.SlayerTasks;
+using GamesByMalcs.Melvor2.Entities.Agility;
 using GamesByMalcs.Melvor2.Entities.Combat;
+using GamesByMalcs.Melvor2.Entities.Thieving;
 using MelvorLink.Core;
 using MelvorModLoader;
 
@@ -20,6 +23,7 @@ public sealed class MelvorLinkMod : IMod
 
     readonly LogLines _lines = new();
     readonly ConcurrentQueue<Death> _deaths = new();
+    readonly ConcurrentQueue<QueuedSlayerTask> _slayer = new();
 
     AlertSettings _settings = new();
     ISink? _sink;
@@ -27,12 +31,18 @@ public sealed class MelvorLinkMod : IMod
     Alerts _alerts = null!;
     Game? _game;
     CombatEntity? _combat;
+    ThievingEntity? _thieving;
+    AgilityEntity? _agility;
+    SlayerTasksComponent? _slayerTasks;
     GameReader _reader = new();
     SupplyTimes _times = null!;
     UseCounter _uses = new();
     string _characterName = "";
     long _next;
     long _nextError;
+
+    sealed record QueuedSlayerTask(
+        DateTimeOffset At, string Character, string MasterId, string EnemyId, string? EnemyName, int Length);
 
     SupplyTimes NewTimes() => new(_settings.Settle);
 
@@ -77,7 +87,9 @@ public sealed class MelvorLinkMod : IMod
         {
             Game? game = GameAccess.CurrentGame is { IsSaveLoaded: true } open ? open : null;
             if (!ReferenceEquals(game, _game)) Rebind(game);
+            if (game != null) SyncSlayerTasks();
             DrainDeaths();
+            DrainSlayer();
             while (_lines.TryTake(out string line)) _ctx.Log(line);
             if (now < _next) return;
             _next = now + EveryMs;
@@ -104,6 +116,45 @@ public sealed class MelvorLinkMod : IMod
         while (_deaths.TryDequeue(out Death? death)) LogAlerts(_alerts.Died(death));
     }
 
+    void DrainSlayer()
+    {
+        if (_slayer.IsEmpty) return;
+        var tasks = new List<SlayerTask>();
+        while (_slayer.TryDequeue(out QueuedSlayerTask? item))
+        {
+            bool? autoSlayer = null;
+            string? nextId = null;
+            string? nextName = null;
+            int? nextLength = null;
+            try
+            {
+                if (_combat?.SlayerTasks?.ActiveMasters is { } masters)
+                {
+                    foreach (var (master, state) in masters)
+                    {
+                        if (!string.Equals(master.Id, item.MasterId, StringComparison.Ordinal)) continue;
+                        autoSlayer = state.AutoSlayerEnabled;
+                        if (state.CurrentTask is { } next)
+                        {
+                            nextId = next.Id;
+                            try { nextName = next.DisplayName.Text; }
+                            catch { }
+                            nextLength = state.TaskLength;
+                        }
+                        break;
+                    }
+                }
+            }
+            catch
+            {
+            }
+            tasks.Add(new SlayerTask(
+                item.At, item.Character, item.EnemyId, item.EnemyName, item.Length,
+                autoSlayer, nextId, nextName, nextLength));
+        }
+        if (tasks.Count > 0) LogAlerts(_alerts.SlayerDone(tasks));
+    }
+
     void LogAlerts(IReadOnlyList<AlertEvent> alerts)
     {
         foreach (AlertEvent alert in alerts)
@@ -128,10 +179,34 @@ public sealed class MelvorLinkMod : IMod
             _combat.Food.Inventory.ItemAdded -= OnTaken;
             _combat.MagicSpells.Inventory.ItemAdded -= OnTaken;
         }
+        if (_thieving != null)
+        {
+            try { _thieving.Action.Died -= OnThievingDied; }
+            catch (Exception e) { _ctx.Log("Could not unbind thieving: " + e); }
+        }
+        if (_agility != null)
+        {
+            try { _agility.Action.Died -= OnAgilityDied; }
+            catch (Exception e) { _ctx.Log("Could not unbind agility: " + e); }
+        }
+        if (_slayerTasks != null)
+        {
+            try { _slayerTasks.TaskCompleted -= OnSlayerTaskCompleted; }
+            catch (Exception e) { _ctx.Log("Could not unbind slayer: " + e); }
+        }
 
         try
         {
             DrainDeaths();
+        }
+        catch (Exception e) { _ctx.Log("Could not drain deaths: " + e); }
+        try
+        {
+            DrainSlayer();
+        }
+        catch (Exception e) { _ctx.Log("Could not drain slayer tasks: " + e); }
+        try
+        {
             if (_game != null) LogAlerts(_alerts.Closed(DateTimeOffset.Now));
         }
         catch (Exception e) { _ctx.Log("Could not finish old character alerts: " + e); }
@@ -142,6 +217,9 @@ public sealed class MelvorLinkMod : IMod
         _uses = new();
         _reader = new();
         _combat = game == null ? null : GameReader.Entity<CombatEntity>(game, "MelvorBase:Combat");
+        _thieving = game == null ? null : GameReader.Entity<ThievingEntity>(game, "MelvorBase:Thieving");
+        _agility = game == null ? null : GameReader.Entity<AgilityEntity>(game, "MelvorBase:Agility");
+        _slayerTasks = null;
         Volatile.Write(ref _characterName, game?.CharacterName ?? "");
         if (game != null)
         {
@@ -159,14 +237,61 @@ public sealed class MelvorLinkMod : IMod
         {
             _ctx.Log("Combat entity was not found.");
         }
+        if (_thieving != null)
+        {
+            try { _thieving.Action.Died += OnThievingDied; }
+            catch (Exception e) { _ctx.Log("Could not bind thieving: " + e); }
+        }
+        else if (game != null)
+        {
+            _ctx.Log("Thieving entity was not found.");
+        }
+        if (_agility != null)
+        {
+            try { _agility.Action.Died += OnAgilityDied; }
+            catch (Exception e) { _ctx.Log("Could not bind agility: " + e); }
+        }
+        else if (game != null)
+        {
+            _ctx.Log("Agility entity was not found.");
+        }
+        if (game != null) SyncSlayerTasks();
         _ctx.Log(game == null ? "No character is open." : "Watching " + game.CharacterName);
+    }
+
+    void SyncSlayerTasks()
+    {
+        try
+        {
+            var current = _combat?.SlayerTasks;
+            if (ReferenceEquals(current, _slayerTasks)) return;
+            if (_slayerTasks != null)
+            {
+                try { _slayerTasks.TaskCompleted -= OnSlayerTaskCompleted; }
+                catch (Exception e) { _ctx.Log("Could not unbind slayer: " + e); }
+            }
+            _slayerTasks = current;
+            if (_slayerTasks != null)
+            {
+                try { _slayerTasks.TaskCompleted += OnSlayerTaskCompleted; }
+                catch (Exception e) { _ctx.Log("Could not bind slayer: " + e); }
+            }
+        }
+        catch (Exception e)
+        {
+            _ctx.Log("Could not check slayer tasks: " + e);
+        }
     }
 
     // These can come on the game's background thread (offline progress). Nothing here may throw into the game.
     void OnStarted(object? sender, ActionStartedEventArgs e) => Event("started " + e.Action.Entity.Id);
     void OnStopped(object? sender, ActionStoppedEventArgs e) => Event("stopped " + e.Action.Entity.Id);
 
-    void OnDied(object? sender, PlayerDiedEventArgs e)
+    void OnDied(object? sender, PlayerDiedEventArgs e) => RecordDeath(e, DeathPlace.Fight);
+    void OnThievingDied(object? sender, PlayerDiedEventArgs e) => RecordDeath(e, DeathPlace.Thieving);
+    void OnAgilityDied(object? sender, PlayerDiedEventArgs e) => RecordDeath(e, DeathPlace.Agility);
+
+    void RecordDeath(PlayerDiedEventArgs e, DeathPlace place)
     {
         try
         {
@@ -176,12 +301,26 @@ public sealed class MelvorLinkMod : IMod
                 string? itemName = null;
                 try { itemName = lost.Item.DisplayName.GetPluralText(1); }
                 catch { }
-                _deaths.Enqueue(new Death(DateTimeOffset.Now, character, lost.Item.Id, (int)lost.Quantity, itemName));
+                _deaths.Enqueue(new Death(DateTimeOffset.Now, character, lost.Item.Id, (int)lost.Quantity, itemName, place));
             }
             else
             {
-                _deaths.Enqueue(new Death(DateTimeOffset.Now, character));
+                _deaths.Enqueue(new Death(DateTimeOffset.Now, character, Place: place));
             }
+        }
+        catch { }
+    }
+
+    void OnSlayerTaskCompleted(object? sender, TaskCompletedEventArgs e)
+    {
+        try
+        {
+            string character = Volatile.Read(ref _characterName);
+            string? enemyName = null;
+            try { enemyName = e.Enemy.DisplayName.Text; }
+            catch { }
+            _slayer.Enqueue(new QueuedSlayerTask(
+                DateTimeOffset.Now, character, e.Master.Id, e.Enemy.Id, enemyName, e.TaskLength));
         }
         catch { }
     }

@@ -53,7 +53,7 @@ fn every_example_comes_out_without_a_null() {
         assert!(stripped.get("body").is_none());
         seen += 1;
     }
-    assert_eq!(seen, 7);
+    assert_eq!(seen, 8);
 }
 
 #[test]
