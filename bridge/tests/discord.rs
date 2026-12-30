@@ -346,3 +346,33 @@ fn the_same_snapshot_after_a_reconnect_is_not_new() {
         assert!(rig.ask(asked).starts_with("No news"));
     }
 }
+
+/// Every age here is 3 seconds, so only the connection decides what is said of the news.
+#[test]
+fn whether_the_mod_is_connected_is_said() {
+    for (name, user) in [("owner", OWNER_ID), ("alice", ALICE_ID)] {
+        let asked = command(user, false);
+        let mut rig = Rig::new();
+        let connection = rig.connect(name);
+        rig.snapshot(connection, marked_snapshot("Owner"));
+        rig.now += Duration::from_secs(3);
+        let text = rig.ask(&asked);
+        assert!(!text.contains("No news"), "{name}: {text}");
+        rig.players.ended(connection, rig.now);
+        let text = rig.ask(&asked);
+        assert!(
+            text.starts_with("No news from the game for 3 seconds."),
+            "{name}: {text}"
+        );
+
+        let connection = rig.connect(name);
+        rig.snapshot(connection, Value::Null);
+        assert_eq!(
+            rig.ask(&asked),
+            "The game is running, but no character is open.",
+            "{name}"
+        );
+        rig.players.ended(connection, rig.now);
+        assert_eq!(rig.ask(&asked), "The game is not connected.", "{name}");
+    }
+}

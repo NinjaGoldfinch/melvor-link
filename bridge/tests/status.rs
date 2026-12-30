@@ -209,6 +209,10 @@ fn names_are_only_shown() {
             "  Bob's Axe, (old)-*1*  ",
             "Bob's Axe, \\(old\\)\\-\\*1\\*".to_owned(),
         ),
+        (
+            "a\u{2066}b\u{2067}c\u{2068}d\u{2069}e\u{061c}\u{200e}\u{200f}\u{202a}f",
+            "abcdef".to_owned(),
+        ),
         (long.as_str(), "x".repeat(50)),
     ];
     for (name, safe) in cases {
@@ -284,11 +288,53 @@ fn every_value_missing_or_absurd() {
                 text.ends_with("Updated 3 seconds ago."),
                 "{pointer} {value}"
             );
-            assert!(!text.contains("18446744") && !text.contains("-1"));
+            // Numbers are shown with separators, which would hide one from the search.
+            let plain = text.replace(',', "");
+            for shown in ["18446744", "9223372", "1000000000000000", "-1"] {
+                assert!(!plain.contains(shown), "{pointer} {value}: {text}");
+            }
         }
     }
     for data in [json!({}), json!("nonsense"), json!(7), json!([1])] {
         assert_eq!(show(data), "Updated 3 seconds ago.");
+    }
+}
+
+#[test]
+fn an_absurd_health_leaves_out_the_line() {
+    for key in ["hp", "max_hp"] {
+        for value in [json!(1.0e308), json!(1_000_000_000_000_000_u64)] {
+            let mut data = data();
+            data["combat"][key] = value.clone();
+            assert_eq!(line(&show(data), "Health"), None, "{key} {value}");
+        }
+    }
+}
+
+/// The cap is both XP values null, not one of them.
+#[test]
+fn one_null_xp_value_is_not_the_cap() {
+    for key in ["xp_into_level", "xp_to_next_level"] {
+        let mut data = data();
+        data["action"]["skills"][0][key] = Value::Null;
+        assert_eq!(
+            line(&show(data), "**Example Skill").unwrap(),
+            "**Example Skill**: level 62, 36,000 XP an hour, next level <t:1798479601:R>",
+            "{key}"
+        );
+    }
+}
+
+#[test]
+fn a_time_of_more_than_64_bytes_is_left_out() {
+    // The fraction's digits make up the length, and `humantime` takes any number of them.
+    for (digits, read) in [(43, true), (44, false)] {
+        let time = format!("2026-12-28T17:30:01.{}Z", "1".repeat(digits));
+        assert_eq!(time.len(), digits + 21);
+        let mut data = data();
+        data["farming"]["next_ready_at"] = json!(time);
+        let farming = line(&show(data), "Farming").unwrap();
+        assert_eq!(farming.contains("<t:1798479001:R>"), read, "{time}");
     }
 }
 
