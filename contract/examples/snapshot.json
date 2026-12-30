@@ -64,7 +64,14 @@
         { "id": "MelvorBase:ExampleWine", "quantity": 120, "runs_out_at": "2026-12-30T06:30:01+13:00", "name": "Example Wine" }
       ]
     },
-    "ranching": { "animals": 6, "needs_attention": false, "next_feeding_at": "2026-12-29T06:42:00+13:00" },
-    "bank": { "used": 180, "max": 200 }
+    "ranching": {
+      "animals": 6, "needs_attention": false, "next_feeding_at": "2026-12-29T06:42:00+13:00",
+      "needs": { "pets": 0, "repairs": 0, "lowest_maintenance": null, "hungry": 0, "unhappy": 0, "unsatisfied": 0 },
+      "feed": [
+        { "id": "MelvorBase:ExampleFeed", "name": "Example Feed", "quantity": 2640, "per_feeding": 240, "runs_out_at": "2026-12-29T16:42:00+13:00" }
+      ]
+    },
+    "bank": { "used": 180, "max": 200, "lost": [] },
+    "stopped": null
   }
 }

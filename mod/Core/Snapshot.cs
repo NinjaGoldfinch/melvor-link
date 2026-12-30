@@ -1,11 +1,19 @@
 using System.Text.Json;
+using System.Text.Json.Serialization;
 
 namespace MelvorLink.Core;
 
 /// <summary>One read of the game, made on the game's thread. Plain values only: any thread may use it.</summary>
 public sealed record Snapshot(
     DateTimeOffset TakenAt, string GameState, string Character, ActionInfo? Action,
-    CombatInfo? Combat, FarmingInfo? Farming, RanchingInfo? Ranching, BankInfo? Bank);
+    CombatInfo? Combat, FarmingInfo? Farming, RanchingInfo? Ranching, BankInfo? Bank,
+    StoppedInfo? Stopped = null);
+
+/// <summary>
+/// Times of the newest stop-related log entries and whether bank-full stops the action.
+/// Null while an action runs or when the event log could not be read.
+/// </summary>
+public sealed record StoppedInfo(DateTimeOffset? ReasonAt, DateTimeOffset? BankLostAt, bool? StopsWhenFull);
 
 /// <summary>
 /// Active action, or null when idle.
@@ -49,8 +57,25 @@ public sealed record CombatInfo(double Hp, double MaxHp, Supply? Food, Supply? A
 public sealed record FarmingInfo(
     int Ready, int Growing, int GivingBonus, int Empty, DateTimeOffset? NextReadyAt,
     IReadOnlyList<Supply>? AutomationItems = null);
-public sealed record RanchingInfo(int Animals, bool NeedsAttention, DateTimeOffset? NextFeedingAt);
-public sealed record BankInfo(int Used, int Max);
+public sealed record RanchingNeeds(
+    int Pets, int Repairs, int? LowestMaintenance, int Hungry, int Unhappy, int Unsatisfied);
+
+public sealed record FeedSupply(
+    string Id, string Name, int Quantity, double PerFeeding, DateTimeOffset? RunsOutAt);
+
+public sealed record RanchingInfo(
+    int Animals, bool NeedsAttention, DateTimeOffset? NextFeedingAt,
+    RanchingNeeds? Needs = null, IReadOnlyList<FeedSupply>? Feed = null)
+{
+    [JsonIgnore]
+    public TimeSpan? FeedingInterval { get; init; }
+
+    [JsonIgnore]
+    public IReadOnlyList<FeedSupply>? AllFeed { get; init; }
+}
+
+public sealed record LostItem(string Id, string Name);
+public sealed record BankInfo(int Used, int Max, IReadOnlyList<LostItem>? Lost = null);
 
 public static class Wire
 {
