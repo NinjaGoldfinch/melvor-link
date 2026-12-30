@@ -7,6 +7,8 @@ public sealed record AlertSettings
     public TimeSpan Gap { get; init; } = TimeSpan.FromSeconds(30);
     public TimeSpan SupplyOpenTime { get; init; } = TimeSpan.FromMinutes(30);
     public TimeSpan SupplyResolveTime { get; init; } = TimeSpan.FromMinutes(45);
+    // Not in the settings file.
+    public TimeSpan SupplyArmTime { get; init; } = TimeSpan.FromMinutes(5);
     public int SupplyOpenQuantity { get; init; } = 10;
     public int SupplyResolveQuantity { get; init; } = 15;
     public int RuneResolveCasts { get; init; } = 10;

@@ -38,6 +38,7 @@ public class AlertsTests
         Assert.Equal(TimeSpan.FromSeconds(30), s.Gap);
         Assert.Equal(TimeSpan.FromMinutes(30), s.SupplyOpenTime);
         Assert.Equal(TimeSpan.FromMinutes(45), s.SupplyResolveTime);
+        Assert.Equal(TimeSpan.FromMinutes(5), s.SupplyArmTime);
         Assert.Equal(10, s.SupplyOpenQuantity);
         Assert.Equal(15, s.SupplyResolveQuantity);
         Assert.Equal(10, s.RuneResolveCasts);
@@ -659,6 +660,432 @@ public class AlertsTests
         JsonElement without = JsonSerializer.SerializeToElement(Run(false), Wire.Options);
         JsonElement with = JsonSerializer.SerializeToElement(Run(true), Wire.Options);
         Assert.Equal(2, without.GetArrayLength());
+        Assert.True(JsonElement.DeepEquals(without, with));
+    }
+
+    static UsedSupply Trap(
+        long quantity, DateTimeOffset? runsOutAt,
+        string id = "MelvorBase:Trap", string name = "Reinforced Snare", string kind = "item") =>
+        new(id, name, kind, quantity, runsOutAt);
+
+    static Snapshot HuntSnap(
+        DateTimeOffset at, string character = "Hero", string skillId = "MelvorBase:Hunting",
+        string target = "Crimson Bear", params UsedSupply[] supplies) =>
+        Snap(at, character: character, action: new ActionInfo(skillId, target, null, supplies));
+
+    static void StepWithoutAlert(Alerts alerts, ref DateTimeOffset t, TimeSpan duration, Func<DateTimeOffset, Snapshot> make)
+    {
+        DateTimeOffset end = t + duration;
+        while (t < end)
+        {
+            TimeSpan step = end - t > TimeSpan.FromSeconds(20) ? TimeSpan.FromSeconds(20) : end - t;
+            t += step;
+            Assert.Empty(alerts.Update(make(t)));
+        }
+    }
+
+    static void ArmTrap(Alerts alerts, ref DateTimeOffset t, string id = "MelvorBase:Trap", string name = "Reinforced Snare")
+    {
+        Assert.Empty(alerts.Update(HuntSnap(t, supplies: Trap(500, t.AddMinutes(60), id, name))));
+        StepWithoutAlert(alerts, ref t, TimeSpan.FromMinutes(5),
+            at => HuntSnap(at, supplies: Trap(500, at.AddMinutes(60), id, name)));
+    }
+
+    [Fact]
+    public void SupplyArmsAtFiveMinutesAndNotFourFiftyNine()
+    {
+        // Control: 5 minutes over 45m -> drops to 30m -> opens.
+        Alerts control = SettledAlerts();
+        DateTimeOffset ct = Noon.AddSeconds(35);
+        ArmTrap(control, ref ct);
+        AlertEvent opened = Assert.Single(control.Update(HuntSnap(ct.AddSeconds(20), supplies: Trap(20, ct.AddSeconds(20).AddMinutes(30)))));
+        Assert.Equal("activity.supply_low", opened.Kind);
+
+        // Test: 4 minutes 59 seconds over 45m -> drops to 30m and stays <= 30m -> never opens.
+        Alerts alerts = SettledAlerts();
+        DateTimeOffset t = Noon.AddSeconds(35);
+        Assert.Empty(alerts.Update(HuntSnap(t, supplies: Trap(500, t.AddMinutes(60)))));
+        StepWithoutAlert(alerts, ref t, TimeSpan.FromMinutes(4) + TimeSpan.FromSeconds(59),
+            at => HuntSnap(at, supplies: Trap(500, at.AddMinutes(60))));
+        StepWithoutAlert(alerts, ref t, TimeSpan.FromMinutes(10),
+            at => HuntSnap(at, supplies: Trap(20, at.AddMinutes(25))));
+    }
+
+    public enum WaitBreak { NearerTime, UnknownTime, NotListed }
+
+    [Theory]
+    [InlineData(WaitBreak.NearerTime)]
+    [InlineData(WaitBreak.UnknownTime)]
+    [InlineData(WaitBreak.NotListed)]
+    public void SupplyBreakInWaitRestartsArming(WaitBreak kind)
+    {
+        // Control: uninterrupted 5m over 45m opens on drop.
+        Alerts control = SettledAlerts();
+        DateTimeOffset ct = Noon.AddSeconds(35);
+        ArmTrap(control, ref ct);
+        Assert.Single(control.Update(HuntSnap(ct.AddSeconds(20), supplies: Trap(20, ct.AddSeconds(20).AddMinutes(30)))));
+
+        // Broken wait: 3m over 45m, 1 snapshot break, then another 1m40s (total 5m from start, <5m since restart) -> does NOT open!
+        Alerts alerts = SettledAlerts();
+        DateTimeOffset t = Noon.AddSeconds(35);
+        Assert.Empty(alerts.Update(HuntSnap(t, supplies: Trap(500, t.AddMinutes(60)))));
+        StepWithoutAlert(alerts, ref t, TimeSpan.FromMinutes(3),
+            at => HuntSnap(at, supplies: Trap(500, at.AddMinutes(60))));
+
+        t = t.AddSeconds(20);
+        Snapshot breakSnap = kind switch
+        {
+            WaitBreak.NearerTime => HuntSnap(t, supplies: Trap(500, t.AddMinutes(40))),
+            WaitBreak.UnknownTime => HuntSnap(t, supplies: Trap(500, null)),
+            WaitBreak.NotListed => HuntSnap(t),
+            _ => throw new ArgumentOutOfRangeException(nameof(kind)),
+        };
+        Assert.Empty(alerts.Update(breakSnap));
+
+        // Resume wait: 4m40s from restart is not armed yet.
+        t = t.AddSeconds(20);
+        Assert.Empty(alerts.Update(HuntSnap(t, supplies: Trap(500, t.AddMinutes(60)))));
+        DateTimeOffset restart = t;
+        StepWithoutAlert(alerts, ref t, TimeSpan.FromMinutes(4) + TimeSpan.FromSeconds(40),
+            at => HuntSnap(at, supplies: Trap(500, at.AddMinutes(60))));
+        Assert.Empty(alerts.Update(HuntSnap(t.AddSeconds(20), supplies: Trap(20, t.AddSeconds(20).AddMinutes(30)))));
+
+        // Re-arm for full 5m from a fresh >45m wait -> now opens.
+        t = t.AddSeconds(40);
+        ArmTrap(alerts, ref t);
+        Assert.Single(alerts.Update(HuntSnap(t.AddSeconds(20), supplies: Trap(20, t.AddSeconds(20).AddMinutes(30)))));
+        _ = restart;
+    }
+
+    [Fact]
+    public void SupplyBatchStartingAtFortyMinutesNeverAlerts()
+    {
+        // Control: starting at 46m for 5m then dropping to 30m opens.
+        Alerts control = SettledAlerts();
+        DateTimeOffset ct = Noon.AddSeconds(35);
+        Assert.Empty(control.Update(HuntSnap(ct, supplies: Trap(500, ct.AddMinutes(46)))));
+        StepWithoutAlert(control, ref ct, TimeSpan.FromMinutes(5),
+            at => HuntSnap(at, supplies: Trap(500, at.AddMinutes(46))));
+        Assert.Single(control.Update(HuntSnap(ct.AddSeconds(20), supplies: Trap(20, ct.AddSeconds(20).AddMinutes(30)))));
+
+        // Test: starting at 40m and running down over 35m (stepping every 20s) never opens.
+        Alerts alerts = SettledAlerts();
+        DateTimeOffset t = Noon.AddSeconds(35);
+        DateTimeOffset runsOut = t.AddMinutes(40);
+        Assert.Empty(alerts.Update(HuntSnap(t, supplies: Trap(40, runsOut))));
+        StepWithoutAlert(alerts, ref t, TimeSpan.FromMinutes(35),
+            at => HuntSnap(at, supplies: Trap(Math.Max(1, (long)(runsOut - at).TotalMinutes), runsOut)));
+    }
+
+    [Fact]
+    public void SupplyOpensOnceAndMovesAcrossLimits()
+    {
+        Alerts alerts = SettledAlerts();
+        DateTimeOffset t = Noon.AddSeconds(35);
+        ArmTrap(alerts, ref t);
+
+        // Drops to 30m -> opens once.
+        t = t.AddSeconds(20);
+        AlertEvent opened = Assert.Single(alerts.Update(HuntSnap(t, supplies: Trap(20, t.AddMinutes(30)))));
+        Assert.Equal("activity.supply_low", opened.Kind);
+        Assert.Equal("warn", opened.Severity);
+        Assert.Equal("open", opened.State);
+        Assert.Equal("melvor-idle-2:Hero:supply", opened.DedupeKey);
+        Assert.Equal("Low Reinforced Snare: 20 left", opened.Title);
+        Assert.Equal("Hero", opened.Fields["character"]);
+        Assert.Equal("MelvorBase:Trap", opened.Fields["item_id"]);
+        Assert.Equal("Reinforced Snare", opened.Fields["item"]);
+        Assert.Equal(20L, opened.Fields["quantity"]);
+        Assert.Equal(t.AddMinutes(30), opened.Fields["runs_out_at"]);
+
+        // Down to 20m, up to 40m, down to 25m, up to 45m exact -> sends nothing.
+        foreach (int mins in new[] { 20, 40, 25, 45 })
+        {
+            t = t.AddSeconds(20);
+            Assert.Empty(alerts.Update(HuntSnap(t, supplies: Trap(25, t.AddMinutes(mins)))));
+        }
+
+        // Over 45m (45m + 1s) -> resolves once.
+        t = t.AddSeconds(20);
+        DateTimeOffset recoveredAt = t.AddMinutes(45).AddSeconds(1);
+        AlertEvent resolved = Assert.Single(alerts.Update(HuntSnap(t, supplies: Trap(500, recoveredAt))));
+        Assert.Equal("resolved", resolved.State);
+        Assert.Equal("warn", resolved.Severity);
+        Assert.Equal(opened.DedupeKey, resolved.DedupeKey);
+        Assert.Equal("Reinforced Snare is no longer low", resolved.Title);
+        Assert.Equal("MelvorBase:Trap", resolved.Fields["item_id"]);
+        Assert.Equal("Reinforced Snare", resolved.Fields["item"]);
+        Assert.Equal(500L, resolved.Fields["quantity"]);
+        Assert.Equal(recoveredAt, resolved.Fields["runs_out_at"]);
+
+        // Opening disarmed the item: dropping back to 25m immediately does not re-open.
+        t = t.AddSeconds(20);
+        Assert.Empty(alerts.Update(HuntSnap(t, supplies: Trap(15, t.AddMinutes(25)))));
+    }
+
+    [Fact]
+    public void SupplyUnknownTimeNeitherOpensNorResolvesAndMissingItemResolves()
+    {
+        Alerts alerts = SettledAlerts();
+        DateTimeOffset t = Noon.AddSeconds(35);
+        ArmTrap(alerts, ref t);
+
+        // Armed item with null time does not open.
+        t = t.AddSeconds(20);
+        Assert.Empty(alerts.Update(HuntSnap(t, supplies: Trap(20, null))));
+
+        // Re-arm and open.
+        t = t.AddSeconds(20);
+        ArmTrap(alerts, ref t);
+        t = t.AddSeconds(20);
+        Assert.Single(alerts.Update(HuntSnap(t, supplies: Trap(20, t.AddMinutes(25)))));
+
+        // Unknown time does not resolve an open alert.
+        t = t.AddSeconds(20);
+        Assert.Empty(alerts.Update(HuntSnap(t, supplies: Trap(20, null))));
+
+        // No longer listed -> resolves with "<name> is no longer used" and null quantity/runs_out_at.
+        t = t.AddSeconds(20);
+        AlertEvent resolved = Assert.Single(alerts.Update(HuntSnap(t)));
+        Assert.Equal("resolved", resolved.State);
+        Assert.Equal("Reinforced Snare is no longer used", resolved.Title);
+        Assert.Equal("MelvorBase:Trap", resolved.Fields["item_id"]);
+        Assert.Equal("Reinforced Snare", resolved.Fields["item"]);
+        Assert.Null(resolved.Fields["quantity"]);
+        Assert.Null(resolved.Fields["runs_out_at"]);
+
+        // Null supplies list is treated as empty and also resolves as no longer used.
+        t = t.AddSeconds(20);
+        ArmTrap(alerts, ref t);
+        t = t.AddSeconds(20);
+        Assert.Single(alerts.Update(HuntSnap(t, supplies: Trap(10, t.AddMinutes(15)))));
+        t = t.AddSeconds(20);
+        AlertEvent fromNull = Assert.Single(alerts.Update(Snap(t, action: new ActionInfo("MelvorBase:Hunting", "Crimson Bear", null, null))));
+        Assert.Equal("Reinforced Snare is no longer used", fromNull.Title);
+    }
+
+    public enum ActivityEnd { Stop, ChangeSkill, ChangeTarget, ChangeCharacter }
+
+    [Theory]
+    [InlineData(ActivityEnd.Stop)]
+    [InlineData(ActivityEnd.ChangeSkill)]
+    [InlineData(ActivityEnd.ChangeTarget)]
+    [InlineData(ActivityEnd.ChangeCharacter)]
+    public void SupplyActivityEndOrChangeResolvesAndDisarms(ActivityEnd end)
+    {
+        // Control: keeping the same action keeps the item armed and opens at 30m.
+        Alerts control = SettledAlerts();
+        DateTimeOffset ct = Noon.AddSeconds(35);
+        ArmTrap(control, ref ct);
+        Assert.Single(control.Update(HuntSnap(ct.AddSeconds(20), supplies: Trap(20, ct.AddSeconds(20).AddMinutes(30)))));
+
+        // Case A: open alert resolves with expected title and fields.
+        Alerts openCase = SettledAlerts();
+        DateTimeOffset t = Noon.AddSeconds(35);
+        ArmTrap(openCase, ref t);
+        t = t.AddSeconds(20);
+        Assert.Single(openCase.Update(HuntSnap(t, supplies: Trap(20, t.AddMinutes(25)))));
+
+        t = t.AddSeconds(20);
+        Snapshot endedSnap = end switch
+        {
+            ActivityEnd.Stop => Snap(t) with { Action = null },
+            ActivityEnd.ChangeSkill => HuntSnap(t, skillId: "MelvorBase:Fishing", supplies: Trap(20, t.AddMinutes(25))),
+            ActivityEnd.ChangeTarget => HuntSnap(t, target: "Polar Bear", supplies: Trap(20, t.AddMinutes(25))),
+            ActivityEnd.ChangeCharacter => HuntSnap(t, character: "Bob", supplies: Trap(20, t.AddMinutes(25))),
+            _ => throw new ArgumentOutOfRangeException(nameof(end)),
+        };
+        AlertEvent resolved = Assert.Single(openCase.Update(endedSnap));
+        Assert.Equal("resolved", resolved.State);
+        Assert.Equal(end == ActivityEnd.ChangeCharacter ? "Character closed" : "The activity ended", resolved.Title);
+        Assert.Null(resolved.Fields["quantity"]);
+        Assert.Null(resolved.Fields["runs_out_at"]);
+        if (end == ActivityEnd.ChangeCharacter)
+        {
+            Assert.Null(resolved.Fields["item_id"]);
+            Assert.Null(resolved.Fields["item"]);
+        }
+        else
+        {
+            Assert.Equal("MelvorBase:Trap", resolved.Fields["item_id"]);
+            Assert.Equal("Reinforced Snare", resolved.Fields["item"]);
+        }
+
+        // Case B: armed item is disarmed by the change, so dropping to 30m opens nothing.
+        Alerts disarmCase = SettledAlerts();
+        DateTimeOffset dt = Noon.AddSeconds(35);
+        ArmTrap(disarmCase, ref dt);
+        dt = dt.AddSeconds(20);
+        switch (end)
+        {
+            case ActivityEnd.Stop:
+                Assert.Empty(disarmCase.Update(Snap(dt) with { Action = null }));
+                dt = dt.AddSeconds(20);
+                // Even resuming the same hunt does not restore arming.
+                Assert.Empty(disarmCase.Update(HuntSnap(dt, supplies: Trap(20, dt.AddMinutes(25)))));
+                break;
+            case ActivityEnd.ChangeSkill:
+                Assert.Empty(disarmCase.Update(HuntSnap(dt, skillId: "MelvorBase:Fishing", supplies: Trap(20, dt.AddMinutes(25)))));
+                break;
+            case ActivityEnd.ChangeTarget:
+                Assert.Empty(disarmCase.Update(HuntSnap(dt, target: "Polar Bear", supplies: Trap(20, dt.AddMinutes(25)))));
+                break;
+            case ActivityEnd.ChangeCharacter:
+                Assert.Empty(disarmCase.Update(HuntSnap(dt, character: "Bob", supplies: Trap(500, dt.AddMinutes(60)))));
+                // Settle Bob for 30s without gaps, then drop to 25m -> nothing opens.
+                StepWithoutAlert(disarmCase, ref dt, TimeSpan.FromSeconds(30),
+                    at => HuntSnap(at, character: "Bob", supplies: Trap(500, at.AddMinutes(60))));
+                Assert.Empty(disarmCase.Update(HuntSnap(dt.AddSeconds(20), character: "Bob", supplies: Trap(20, dt.AddSeconds(20).AddMinutes(25)))));
+                break;
+        }
+
+        // Closing explicitly also resolves open supply alert with "Character closed".
+        AlertEvent closed = Assert.Single(control.Closed(ct.AddSeconds(25)));
+        Assert.Equal("resolved", closed.State);
+        Assert.Equal("Character closed", closed.Title);
+        Assert.Null(closed.Fields["item_id"]);
+        Assert.Null(closed.Fields["item"]);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void SupplyGapAndClockSetBackDisarmAfterSettling(bool isGap)
+    {
+        // Control: continuous 20s steps from armed state open at 25m.
+        Alerts control = SettledAlerts();
+        DateTimeOffset ct = Noon.AddSeconds(35);
+        ArmTrap(control, ref ct);
+        StepWithoutAlert(control, ref ct, TimeSpan.FromSeconds(30),
+            at => HuntSnap(at, supplies: Trap(500, at.AddMinutes(60))));
+        Assert.Single(control.Update(HuntSnap(ct.AddSeconds(20), supplies: Trap(20, ct.AddSeconds(20).AddMinutes(25)))));
+
+        // Test: gap (> 30s) or clock set-back disarms; drive past 30s settling before asserting nothing opens.
+        Alerts alerts = SettledAlerts();
+        DateTimeOffset t = Noon.AddSeconds(35);
+        ArmTrap(alerts, ref t);
+
+        t = isGap ? t.AddSeconds(35) : t.AddSeconds(-5);
+        Assert.Empty(alerts.Update(HuntSnap(t, supplies: Trap(20, t.AddMinutes(25)))));
+        // Settle for 30s (at 20m -> cannot re-arm while settling or below 45m).
+        StepWithoutAlert(alerts, ref t, TimeSpan.FromSeconds(30),
+            at => HuntSnap(at, supplies: Trap(20, at.AddMinutes(25))));
+        // Now settled -> still nothing opens!
+        Assert.Empty(alerts.Update(HuntSnap(t.AddSeconds(20), supplies: Trap(20, t.AddSeconds(20).AddMinutes(25)))));
+    }
+
+    [Fact]
+    public void SupplyGapKeepsOpenAlertAndResolvesIfActivityChangedDuringGap()
+    {
+        Alerts alerts = SettledAlerts();
+        DateTimeOffset t = Noon.AddSeconds(35);
+        ArmTrap(alerts, ref t);
+        t = t.AddSeconds(20);
+        Assert.Single(alerts.Update(HuntSnap(t, supplies: Trap(20, t.AddMinutes(25)))));
+
+        // Gap of 40s with the same activity -> settles for 30s, keeps alert open, then resolves when > 45m.
+        t = t.AddSeconds(40);
+        Assert.Empty(alerts.Update(HuntSnap(t, supplies: Trap(20, t.AddMinutes(25)))));
+        StepWithoutAlert(alerts, ref t, TimeSpan.FromSeconds(30),
+            at => HuntSnap(at, supplies: Trap(20, at.AddMinutes(25))));
+        Assert.Single(alerts.Update(HuntSnap(t.AddSeconds(20), supplies: Trap(500, t.AddSeconds(20).AddMinutes(60)))));
+
+        // Open again, then gap while activity target changed -> resolves with "The activity ended" right after settling!
+        t = t.AddSeconds(40);
+        ArmTrap(alerts, ref t);
+        t = t.AddSeconds(20);
+        Assert.Single(alerts.Update(HuntSnap(t, supplies: Trap(20, t.AddMinutes(25)))));
+
+        t = t.AddSeconds(40);
+        Assert.Empty(alerts.Update(HuntSnap(t, target: "Polar Bear", supplies: Trap(20, t.AddMinutes(25)))));
+        Assert.Empty(alerts.Update(HuntSnap(t.AddSeconds(20), target: "Polar Bear", supplies: Trap(20, t.AddSeconds(20).AddMinutes(25)))));
+        AlertEvent ended = Assert.Single(alerts.Update(HuntSnap(t.AddSeconds(30), target: "Polar Bear", supplies: Trap(20, t.AddSeconds(30).AddMinutes(25)))));
+        Assert.Equal("resolved", ended.State);
+        Assert.Equal("The activity ended", ended.Title);
+    }
+
+    [Fact]
+    public void SupplyTwoArmedItemsOpenSoonestAndSecondOpensNextSnapshot()
+    {
+        Alerts alerts = SettledAlerts();
+        DateTimeOffset t = Noon.AddSeconds(35);
+        Assert.Empty(alerts.Update(HuntSnap(t, supplies: [
+            Trap(500, t.AddMinutes(60), "MelvorBase:TrapA", "Trap A"),
+            Trap(500, t.AddMinutes(60), "MelvorBase:TrapB", "Trap B"),
+        ])));
+        StepWithoutAlert(alerts, ref t, TimeSpan.FromMinutes(5), at => HuntSnap(at, supplies: [
+            Trap(500, at.AddMinutes(60), "MelvorBase:TrapA", "Trap A"),
+            Trap(500, at.AddMinutes(60), "MelvorBase:TrapB", "Trap B"),
+        ]));
+
+        // Both drop within 30m: Trap B is sooner (20m vs 25m) -> only Trap B opens.
+        t = t.AddSeconds(20);
+        AlertEvent first = Assert.Single(alerts.Update(HuntSnap(t, supplies: [
+            Trap(15, t.AddMinutes(25), "MelvorBase:TrapA", "Trap A"),
+            Trap(10, t.AddMinutes(20), "MelvorBase:TrapB", "Trap B"),
+        ])));
+        Assert.Equal("MelvorBase:TrapB", first.Fields["item_id"]);
+
+        // Still open for Trap B -> Trap A waits.
+        t = t.AddSeconds(20);
+        Assert.Empty(alerts.Update(HuntSnap(t, supplies: [
+            Trap(15, t.AddMinutes(25), "MelvorBase:TrapA", "Trap A"),
+            Trap(10, t.AddMinutes(20), "MelvorBase:TrapB", "Trap B"),
+        ])));
+
+        // Trap B resolves -> Trap A does NOT open in the same snapshot.
+        t = t.AddSeconds(20);
+        AlertEvent resolved = Assert.Single(alerts.Update(HuntSnap(t, supplies: [
+            Trap(15, t.AddMinutes(25), "MelvorBase:TrapA", "Trap A"),
+            Trap(500, t.AddMinutes(60), "MelvorBase:TrapB", "Trap B"),
+        ])));
+        Assert.Equal("resolved", resolved.State);
+        Assert.Equal("MelvorBase:TrapB", resolved.Fields["item_id"]);
+
+        // Next snapshot -> now Trap A opens.
+        t = t.AddSeconds(20);
+        AlertEvent second = Assert.Single(alerts.Update(HuntSnap(t, supplies: [
+            Trap(15, t.AddMinutes(25), "MelvorBase:TrapA", "Trap A"),
+            Trap(500, t.AddMinutes(60), "MelvorBase:TrapB", "Trap B"),
+        ])));
+        Assert.Equal("open", second.State);
+        Assert.Equal("MelvorBase:TrapA", second.Fields["item_id"]);
+    }
+
+    [Fact]
+    public void SupplyLargeCurrencyQuantityAndUnchangedFoodAlert()
+    {
+        Alerts alerts = SettledAlerts();
+        DateTimeOffset t = Noon.AddSeconds(35);
+        long large = 5_000_000_000L;
+        Assert.Empty(alerts.Update(HuntSnap(t, supplies: Trap(large, t.AddMinutes(60), "MelvorBase:Prayer", "Prayer Points", "currency"))));
+        StepWithoutAlert(alerts, ref t, TimeSpan.FromMinutes(5),
+            at => HuntSnap(at, supplies: Trap(large, at.AddMinutes(60), "MelvorBase:Prayer", "Prayer Points", "currency")));
+
+        t = t.AddSeconds(20);
+        AlertEvent opened = Assert.Single(alerts.Update(HuntSnap(t, supplies: Trap(large, t.AddMinutes(25), "MelvorBase:Prayer", "Prayer Points", "currency"))));
+        Assert.Equal($"Low Prayer Points: {large} left", opened.Title);
+        Assert.Equal(large, opened.Fields["quantity"]);
+
+        // Food alert events are unchanged when action.supplies holds non-alerting items.
+        IReadOnlyList<AlertEvent> RunFood(bool withSupplies)
+        {
+            var a = new Alerts("s1");
+            var evs = new List<AlertEvent>();
+            UsedSupply[]? sup = withSupplies ? [Trap(100, Noon.AddMinutes(35))] : null;
+            void Step(DateTimeOffset at, Supply food) =>
+                evs.AddRange(a.Update(Snap(at, action: new ActionInfo("MelvorBase:Combat", "Goblin", null, sup), combat: Combat(food: food))));
+            Step(Noon, new Supply("shrimp", 100, Noon.AddHours(5)));
+            Step(Noon.AddSeconds(30), new Supply("shrimp", 100, Noon.AddHours(5)));
+            Step(Noon.AddSeconds(35), new Supply("shrimp", 18, Noon.AddSeconds(35).AddMinutes(25)));
+            Step(Noon.AddSeconds(40), new Supply("shrimp", 0, Noon.AddSeconds(40)));
+            Step(Noon.AddSeconds(45), new Supply("shrimp", 200, Noon.AddSeconds(45).AddMinutes(60)));
+            return evs;
+        }
+
+        JsonElement without = JsonSerializer.SerializeToElement(RunFood(false), Wire.Options);
+        JsonElement with = JsonSerializer.SerializeToElement(RunFood(true), Wire.Options);
+        Assert.Equal(3, without.GetArrayLength());
         Assert.True(JsonElement.DeepEquals(without, with));
     }
 }

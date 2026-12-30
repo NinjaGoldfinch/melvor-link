@@ -71,6 +71,12 @@ public class CoreTests
                 new CombatInfo(310, 420, new Supply("MelvorBase:ExampleFood", quantity, runsOutAt), null, null),
                 null, null, null);
 
+        Snapshot Hunt(DateTimeOffset at, long quantity, DateTimeOffset? runsOutAt) =>
+            new(at, "running", "ExampleCharacter",
+                new ActionInfo("MelvorBase:Hunting", "Example Prey", null,
+                    [new UsedSupply("MelvorBase:ExampleTrap", "Example Trap", "item", quantity, runsOutAt)]),
+                null, null, null, null);
+
         var alerts = new Alerts("a1b2");
 
         // Settle over 30 s with plenty of food.
@@ -98,9 +104,27 @@ public class CoreTests
             new Death(At(8, 10), "ExampleCharacter", "MelvorBase:ExampleHelmet", 1));
         Assert.Single(died);
 
+        // Advance without gaps to 08:24:40 while fighting, then hunt with traps over 45m for 5m to arm at 08:29:40.
+        for (DateTimeOffset t = At(7, 2, 20); t < At(8, 24, 40); t = t.AddSeconds(20))
+            Assert.Empty(alerts.Update(Fight(t, 500, null)));
+        for (DateTimeOffset t = At(8, 24, 40); t <= At(8, 29, 40); t = t.AddSeconds(20))
+            Assert.Empty(alerts.Update(Hunt(t, 600, t.AddHours(1))));
+
+        // 08:30:00: 20 traps left, runs out at 08:55:00 -> opens supply:5.
+        IReadOnlyList<AlertEvent> supplyOpened = alerts.Update(Hunt(At(8, 30), 20, At(8, 55)));
+        Assert.Single(supplyOpened);
+
+        // 08:32:00: restocked to 500, runs out at 18:57:00 -> resolves supply:6.
+        for (DateTimeOffset t = At(8, 30, 20); t < At(8, 32); t = t.AddSeconds(20))
+            Assert.Empty(alerts.Update(Hunt(t, 20, At(8, 55))));
+        IReadOnlyList<AlertEvent> supplyResolved = alerts.Update(Hunt(At(8, 32), 500, At(18, 57)));
+        Assert.Single(supplyResolved);
+
         AssertMatchesExample("food-low-event.json", opened[0]);
         AssertMatchesExample("food-resolved-event.json", resolved[0]);
         AssertMatchesExample("death-event.json", died[0]);
+        AssertMatchesExample("supply-low-event.json", supplyOpened[0]);
+        AssertMatchesExample("supply-resolved-event.json", supplyResolved[0]);
     }
 
     static void AssertMatchesExample(string filename, AlertEvent actual)

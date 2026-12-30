@@ -8,8 +8,8 @@ public sealed record SkillReading(
 public static class LevelProgress
 {
     public static readonly TimeSpan ShortestPeriod = TimeSpan.FromMinutes(10);
-    static readonly TimeSpan MinimumCovered = TimeSpan.FromSeconds(60);
-    static readonly TimeSpan Furthest = TimeSpan.FromDays(36525);
+    internal static readonly TimeSpan MinimumCovered = TimeSpan.FromSeconds(60);
+    internal static readonly TimeSpan Furthest = TimeSpan.FromDays(36525);
 
     public static IReadOnlyList<SkillInfo> Skills(
         DateTimeOffset now, TimeSpan samplePeriod, IReadOnlyList<SkillReading> readings)
