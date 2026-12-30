@@ -35,16 +35,31 @@ jobs:
     uses: ./.github/workflows/ci.yml
 
   build:
-    # Debian 13 with rustup, musl-tools, jq, gh, file, curl and shellcheck. No sudo and no .NET (README.md).
-    runs-on: [self-hosted, linux, proxmox]
+    # This workflow never runs code that has not been merged on the runner that deploys: a pull request
+    # builds on ngf-ci-ca1 (label `ci`) and only a tag builds on `proxmox`. Only the event chooses.
+    # README.md says what each runner has, and docs/DESIGN.md what this does not stop.
+    runs-on: [self-hosted, linux, "${{ github.event_name == 'push' && 'proxmox' || 'ci' }}"]
     timeout-minutes: 30
+    outputs:
+      sha256: ${{ steps.package.outputs.sha256 }}
     steps:
+      - name: The runner has what a pull request's build needs
+        if: github.event_name == 'pull_request'
+        run: |
+          missing=0
+          for tool in cc file curl shellcheck; do
+            command -v "$tool" > /dev/null || { echo "::error::$tool is missing on this runner"; missing=1; }
+          done
+          exit "$missing"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: The toolchain and the musl target
+      - name: The tag's runner has musl-tools
+        if: github.event_name == 'push'
         run: |
           command -v musl-gcc > /dev/null || { echo "::error::musl-gcc is missing on this runner (musl-tools)"; exit 1; }
+      - name: The toolchain and the musl target
+        run: |
           rustup toolchain install --no-self-update
           rustup target add x86_64-unknown-linux-musl
       # Neither `just check` nor a pull request reaches the tag's path, so the refusals are tried here.
@@ -96,6 +111,7 @@ jobs:
           VERSION: ${{ steps.version.outputs.version }}
         run: scripts/release-smoke-test.sh target/x86_64-unknown-linux-musl/release/melvor-bridge "$VERSION"
       - name: Package
+        id: package
         env:
           VERSION: ${{ steps.version.outputs.version }}
         run: |
@@ -104,6 +120,12 @@ jobs:
           # GITHUB_SHA is the commit that checkout checked out.
           scripts/release-package.sh target/x86_64-unknown-linux-musl/release/melvor-bridge \
             "$VERSION" "$GITHUB_SHA" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" dist
+          # `release` publishes only the tarball with this digest: another job can replace the artifact.
+          export LC_ALL=C
+          sum=$(sha256sum dist/melvor-bridge-x86_64-linux.tar.gz)
+          digest=${sum%% *}
+          [[ $digest =~ ^[0-9a-f]{64}$ ]] || { echo "::error::the tarball's SHA-256 cannot be read"; exit 1; }
+          echo "sha256=$digest" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: github.event_name == 'push'
         with:
@@ -132,6 +154,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
           TAG: ${{ github.ref_name }}
+          BUILD_SHA256: ${{ needs.build.outputs.sha256 }}
         run: |
           export LC_ALL=C
           cd "$RUNNER_TEMP/release"
@@ -139,6 +162,8 @@ jobs:
           sums=$(< SHA256SUMS)
           [[ $sums =~ ^[0-9a-f]{64}\ \ melvor-bridge-x86_64-linux\.tar\.gz$ ]] \
             || { echo "::error::SHA256SUMS does not list exactly the one tarball"; exit 1; }
+          [[ $BUILD_SHA256 =~ ^[0-9a-f]{64}$ && $sums == "$BUILD_SHA256  $asset" ]] \
+            || { echo "::error::SHA256SUMS does not match the digest that build gave"; exit 1; }
           sha256sum --check --strict SHA256SUMS
           # An existing release makes this fail. Nothing here overwrites or deletes one.
           gh release create "$TAG" "$asset" SHA256SUMS --repo "$REPO" --verify-tag --title "$TAG" --generate-notes

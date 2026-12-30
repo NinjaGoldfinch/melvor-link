@@ -28,11 +28,11 @@ The plugin compiles against three DLLs in `/opt/melvor-refs`: a reference copy o
 
 ## CI
 
-`ci.yml` runs the same `just check` on `ngf-ci-ca1`, through a runner of this repository's own with the label `ci`. That server needs the .NET 10 SDK and `/opt/melvor-refs`, both put there by hand, as on the factory's box. No Windows runner is needed: the mod's DLL is the same whichever system builds it.
+`ci.yml` runs the same `just check` on `ngf-ci-ca1`, through a runner of this repository's own with the label `ci`, for pull requests, `main` and tags. `release.yml` also builds and tries the release there for a pull request that touches what a release is made of, and publishes nothing. That server needs the .NET 10 SDK and `/opt/melvor-refs`, both put there by hand, as on the factory's box, and also a C compiler, `file`, `curl` and `shellcheck`. The workflow adds the musl target itself; `musl-tools` is not needed there. No Windows runner is needed: the mod's DLL is the same whichever system builds it.
 
-`release.yml` and `deploy.yml` build the bridge's releases and deploy them on a second runner, with the labels `self-hosted`, `linux` and `proxmox`: Debian 13 on x86_64, with rustup, `musl-tools`, `jq`, `gh`, `file`, `curl` and `shellcheck`, a user without sudo, and no .NET.
+`release.yml` builds and publishes a tag's release, and `deploy.yml` runs the deploys, on a second runner, with the labels `self-hosted`, `linux` and `proxmox`: Debian 13 on x86_64, with rustup, `musl-tools`, `jq`, `gh`, `file`, `curl` and `shellcheck`, a user without sudo, and no .NET.
 
-Keep this repository private. A public one would let a stranger's pull request run code on the runner.
+Keep this repository private. A public one would let a stranger's pull request run code on a runner.
 
 ## Installing on the PC
 
