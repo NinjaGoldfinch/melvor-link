@@ -96,6 +96,10 @@ journalctl -u melvor-bridge -n 50
 
 If the first deploy fails, there is no release to go back to: it says `no previous release to roll back to`, `current` stays on the failed release and the unit keeps restarting. Stop it with `systemctl stop melvor-bridge`, or fix the cause.
 
+## The hub's route
+
+The hub's Discord route for `melvor-idle-2` must have mode `incident` or `ticket`. The bridge sends each open alert again every 20 minutes, and with `post` or `thread` each of those is posted. Check the mode before deploying 0.3.1 or a later version. A `board` route is fine too. Where an alert's first message was not delivered, its next renewal posts it.
+
 ## Release
 
 1. In a pull request, raise `version` in `bridge/Cargo.toml` and the version of `melvor-bridge` in `Cargo.lock`, and merge it.
@@ -119,7 +123,7 @@ gh workflow run deploy.yml --ref main -f env=prod -f version=v0.1.0
 
 It refuses a tag that is not on `main`. The server unpacks the release, points `current` at it, restarts the unit and waits for `/healthz` to give the new version. If that does not happen within 30 seconds, it puts the release before back. The ninja-admin panel reads the live version from the name of the deploy job, `Deploy <version> to <env>`, so do not change its form.
 
-To roll back, deploy an older tag. The server keeps the last five releases.
+To roll back, deploy an older tag. The server keeps the last five releases. A rollback to a version before 0.3.1 leaves the alerts that 0.3.1 opened with a 2-hour expiry and no renewal, so the hub closes them while they are still open in the game.
 
 ## The Discord command, once
 

@@ -61,7 +61,10 @@ fn only_the_owners_alerts_reach_the_hub() {
     let (mut players, owner, alice) = players();
     let mine = players.hello(owner, at(0));
     let open = alert("a:food:1", "food", "open");
-    assert!(matches!(players.alert(mine, &open), Alert::PassOn(_)));
+    assert!(matches!(
+        players.alert(mine, at(0), &open),
+        Alert::PassOn(_)
+    ));
 
     let theirs = players.hello(alice, at(1));
     let mut death = alert("b:death:1", "x", "open");
@@ -74,7 +77,10 @@ fn only_the_owners_alerts_reach_the_hub() {
         open.clone(),
         json!("nonsense"),
     ] {
-        assert!(matches!(players.alert(theirs, &data), Alert::Nowhere));
+        assert!(matches!(
+            players.alert(theirs, at(1), &data),
+            Alert::Nowhere
+        ));
     }
     assert!(snap(&mut players, theirs, 2, snapshot("t1")).is_empty());
     assert!(snap(&mut players, theirs, 3, Value::Null).is_empty());
@@ -86,7 +92,10 @@ fn only_the_owners_alerts_reach_the_hub() {
     assert!(players.tick(at(9000)).is_empty());
 
     // The owner's is still open, and the owner's own absence resolves it, once.
-    assert!(matches!(players.alert(mine, &open), Alert::Repeated));
+    assert!(matches!(
+        players.alert(mine, at(9000), &open),
+        Alert::Repeated
+    ));
     let again = players.hello(alice, at(9000));
     players.ended(mine, at(9001));
     let events = players.tick(at(9301));
@@ -100,12 +109,15 @@ fn only_the_owners_alerts_reach_the_hub() {
 fn the_owner_resolves_their_own_alert_while_another_is_connected() {
     let (mut players, owner, alice) = players();
     let mine = players.hello(owner, at(0));
-    players.alert(mine, &alert("a:food:1", "food", "open"));
+    players.alert(mine, at(0), &alert("a:food:1", "food", "open"));
     let theirs = players.hello(alice, at(1));
-    players.alert(theirs, &alert("a:food:1", "food", "resolved"));
+    players.alert(theirs, at(1), &alert("a:food:1", "food", "resolved"));
     players.ended(theirs, at(2));
     let resolved = alert("a:food:2", "food", "resolved");
-    assert!(matches!(players.alert(mine, &resolved), Alert::PassOn(_)));
+    assert!(matches!(
+        players.alert(mine, at(2), &resolved),
+        Alert::PassOn(_)
+    ));
     players.ended(mine, at(3));
     assert!(players.tick(at(400)).is_empty());
 }
@@ -198,4 +210,22 @@ fn what_was_last_done_is_kept() {
         snap(&mut players, old, 9, data("t2", "Bear"));
         assert_eq!(kept(&players, player), first);
     }
+}
+
+#[test]
+fn only_the_owners_open_alerts_are_renewed() {
+    let (mut players, owner, alice) = players();
+    let mine = players.hello(owner, at(0));
+    let theirs = players.hello(alice, at(0));
+    players.alert(mine, at(0), &alert("a:food:1", "food", "open"));
+    players.alert(theirs, at(0), &alert("b:bank:1", "bank", "open"));
+
+    let mut renewed = Vec::new();
+    for now in 1..=3 * 3600 {
+        assert!(players.tick(at(now)).is_empty());
+        renewed.extend(players.renewal(at(now)));
+    }
+    assert_eq!(renewed.len(), 9);
+    let food = Some("melvor-idle-2:ExampleCharacter:food");
+    assert!(renewed.iter().all(|e| e.dedupe_key.as_deref() == food));
 }

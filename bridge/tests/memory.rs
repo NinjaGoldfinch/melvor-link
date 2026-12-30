@@ -1,12 +1,14 @@
-//! What another player's snapshot takes to keep. One test alone: the allocator counts for the whole program.
+//! What the other players' snapshots and the owner's open alerts take to keep. One test alone: the allocator
+//! counts for the whole program.
 
 mod common;
 
 use common::MOD_TOKEN;
 use melvor_bridge::players::{Players, Roster};
 use melvor_bridge::settings::PlayerToken;
+use melvor_bridge::state::{Alert, MAX_OPEN, State};
 use melvor_bridge::{Message, Token};
-use serde_json::Value;
+use serde_json::{Value, json};
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
@@ -52,6 +54,38 @@ fn data(text: &str) -> Value {
     }
 }
 
+/// An open alert whose event is just under 4 KB of JSON, with 25 fields as small as they come.
+fn large_alert(number: usize) -> Value {
+    let mut data = common::alert(&format!("a:x:{number}"), &format!("n{number}"), "open");
+    data["fields"] = json!({});
+    for field in 'a'..='y' {
+        data["fields"][field.to_string()] = json!(1);
+    }
+    // The hub gets `expires_in_seconds` too, which takes 26 bytes.
+    let room = 4090 - 26 - data.to_string().len() + data["title"].as_str().unwrap().len();
+    data["title"] = json!("a".repeat(room));
+    data
+}
+
+fn the_open_alerts_take_little_room() {
+    let before = HELD.load(Ordering::Relaxed);
+    let mut state = State::new(Duration::from_secs(300), Duration::ZERO);
+    let connection = state.hello(Duration::ZERO);
+    for number in 0..MAX_OPEN {
+        let taken = state.alert(connection, Duration::ZERO, &large_alert(number));
+        let Alert::PassOn(event) = taken else {
+            panic!("not passed on: {taken:?}");
+        };
+        let length = serde_json::to_vec(&event).unwrap().len();
+        assert!((4080..=4096).contains(&length), "{length}");
+    }
+    let held = HELD.load(Ordering::Relaxed).saturating_sub(before);
+    assert!(held < 4 * 1024 * 1024, "{held} bytes are held");
+    // All of them are there.
+    state.ended(connection, Duration::ZERO);
+    assert_eq!(state.tick(Duration::from_secs(300)).len(), MAX_OPEN);
+}
+
 #[test]
 fn the_other_players_snapshots_take_little_room() {
     let others = (0..15).map(|number| PlayerToken {
@@ -78,4 +112,6 @@ fn the_other_players_snapshots_take_little_room() {
             assert_eq!(players.snapshot(player).unwrap().data, sent);
         }
     }
+
+    the_open_alerts_take_little_room();
 }

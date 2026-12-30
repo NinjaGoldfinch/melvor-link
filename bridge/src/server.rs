@@ -2,6 +2,7 @@
 //! program's loop. Anyone on the internet can get here, so nothing without the token changes anything.
 
 use crate::discord::{self, MAX_BODY};
+use crate::event::{HubEvent, loggable_kind};
 use crate::hub::{Hub, send_loop};
 use crate::log::{Log, LogLimit};
 use crate::players::{Connection, PlayerId, Players, Roster};
@@ -103,14 +104,25 @@ impl Shared {
     }
 
     /// Queues events for the hub.
-    fn pass_on(&self, inner: &mut Inner, events: impl IntoIterator<Item = crate::event::HubEvent>) {
+    fn pass_on(&self, inner: &mut Inner, events: impl IntoIterator<Item = HubEvent>) {
         for event in events {
             self.log.line(&format!("Passed on {}.", event.summary()));
-            if let Some(line) = inner.queue.push(event) {
-                self.log.line(line);
-            }
-            self.wake.notify_one();
+            self.enqueue(inner, event);
         }
+    }
+
+    /// Queues the renewal of an open alert.
+    fn renew(&self, inner: &mut Inner, event: HubEvent) {
+        let kind = loggable_kind(&event.kind);
+        self.log.line(&format!("Renewed {kind}."));
+        self.enqueue(inner, event);
+    }
+
+    fn enqueue(&self, inner: &mut Inner, event: HubEvent) {
+        if let Some(line) = inner.queue.push(event) {
+            self.log.line(line);
+        }
+        self.wake.notify_one();
     }
 
     fn ignore(&self, inner: &mut Inner, line: &str) {
@@ -194,6 +206,10 @@ impl Bridge {
                 let mut inner = shared.lock();
                 let events = inner.players.tick(now);
                 shared.pass_on(&mut inner, events);
+                // After the tick, so what it has just resolved is not renewed.
+                if let Some(event) = inner.players.renewal(now) {
+                    shared.renew(&mut inner, event);
+                }
             }
         });
         Tasks { sender, ticker }
@@ -506,14 +522,16 @@ fn receive(shared: &Shared, connection: Connection, frame: Frame) {
                 None => shared.ignore(&mut inner, &ignored()),
             }
         }
-        Some(Message::Event { v: 1, data, .. }) => match inner.players.alert(connection, &data) {
-            Alert::PassOn(event) => shared.pass_on(&mut inner, [*event]),
-            Alert::Refused => {
-                let line = format!("{name}: Dropped an alert the hub cannot take.");
-                shared.ignore(&mut inner, &line);
+        Some(Message::Event { v: 1, data, .. }) => {
+            match inner.players.alert(connection, now, &data) {
+                Alert::PassOn(event) => shared.pass_on(&mut inner, [*event]),
+                Alert::Refused => {
+                    let line = format!("{name}: Dropped an alert the hub cannot take.");
+                    shared.ignore(&mut inner, &line);
+                }
+                Alert::Repeated | Alert::Stale | Alert::Nowhere => {}
             }
-            Alert::Repeated | Alert::Stale | Alert::Nowhere => {}
-        },
+        }
         _ => shared.ignore(&mut inner, &ignored()),
     }
 }

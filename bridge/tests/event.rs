@@ -105,7 +105,7 @@ fn supply_that_is_low_and_resolved() {
             "severity": "warn",
             "state": "open",
             "dedupe_key": "melvor-idle-2:ExampleCharacter:supply",
-            "expires_in_seconds": 604800,
+            "expires_in_seconds": 7200,
             "title": "Low Example Trap: 20 left",
             "fields": {
                 "character": "ExampleCharacter",
@@ -160,15 +160,42 @@ fn an_open_one_with_a_key_expires_and_other_keys_are_not_copied() {
     }
     data["expires_in_seconds"] = json!(1);
     let event = built(&data);
-    assert_eq!(event["expires_in_seconds"], 604800);
+    assert_eq!(event["expires_in_seconds"], 7200);
     assert_eq!(event.as_object().unwrap().len(), 11);
 
     // A key and no state is open, as the hub reads it.
     data.as_object_mut().unwrap().remove("state");
-    assert_eq!(built(&data)["expires_in_seconds"], 604800);
+    assert_eq!(built(&data)["expires_in_seconds"], 7200);
 
     data["dedupe_key"] = Value::Null;
     assert!(built(&data).get("expires_in_seconds").is_none());
+}
+
+#[test]
+fn an_event_takes_at_most_4096_bytes_as_json() {
+    let mut data = alert("a:food:1", "food", "open");
+    data["title"] = json!("");
+    let room = 4096 - serde_json::to_vec(&built(&data)).unwrap().len();
+    // What is not copied does not count.
+    data["body"] = json!("a".repeat(5000));
+    data["title"] = json!("a".repeat(room));
+    assert_eq!(serde_json::to_vec(&built(&data)).unwrap().len(), 4096);
+    data["title"] = json!("a".repeat(room + 1));
+    assert!(HubEvent::from_mod(&data).is_none());
+}
+
+#[test]
+fn an_event_has_at_most_25_fields() {
+    let mut data = alert("a:food:1", "food", "open");
+    data["fields"] = json!({});
+    for number in 0..25 {
+        data["fields"][format!("f{number}")] = json!(number);
+    }
+    // A null is left out, so it does not count.
+    data["fields"]["none"] = Value::Null;
+    assert_eq!(built(&data)["fields"].as_object().unwrap().len(), 25);
+    data["fields"]["one_more"] = json!(true);
+    assert!(HubEvent::from_mod(&data).is_none());
 }
 
 #[test]

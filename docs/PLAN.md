@@ -13,6 +13,7 @@ Statuses are as in docs/DESIGN.md. The numbers in task 1 are **Proposed**: they 
 - [x] The bridge serves several players, each with a token of their own. Only the owner's alerts reach `ninja-notify`
 - [x] Action supplies in the snapshot, translated supply names, and the `supply` alert
 - [x] `/status` has the owner's new layout with emojis, and says what was last done when the game is closed
+- [x] Open alerts expire at the hub after 2 hours and the bridge renews them, so that a restart leaves none behind
 
 ## 1. Mod: alerts
 
