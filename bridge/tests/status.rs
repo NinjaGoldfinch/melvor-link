@@ -1066,3 +1066,30 @@ fn whole_lines_are_left_out_past_the_limit() {
     assert_eq!(fit(&["a".repeat(4097), "b".to_owned()]), "");
     assert_eq!(fit(&["a".repeat(4096)]).len(), 4096);
 }
+
+#[test]
+fn the_last_activity_names_the_skill_and_its_level() {
+    let data = json!({ "action": {
+        "skill_id": "MelvorBase:Hunting",
+        "target": "Wild Wolf",
+        "skills": [
+            { "id": "MelvorBase:Agility", "name": "Agility", "level": 7 },
+            { "id": "MelvorBase:Hunting", "name": "The Hunt", "level": 81 },
+        ],
+    }});
+    assert_eq!(
+        text(&at(data, false, 121), "description"),
+        "Last seen <t:1798479001:R>\nLast activity: The Hunt, Wild Wolf, level 81"
+    );
+}
+
+#[test]
+fn the_last_activity_of_an_idle_character() {
+    let idle = json!({ "action": null });
+    let expected = "Last seen <t:1798479001:R>\nLast activity: nothing running";
+    assert_eq!(text(&at(idle.clone(), false, 121), "description"), expected);
+    let mut open = newest(Value::Null);
+    open.last = Some(last_active(&idle, ARRIVED));
+    let embed = checked(Some(&open), true, STARTED, ARRIVED);
+    assert_eq!(text(&embed, "description"), expected);
+}
