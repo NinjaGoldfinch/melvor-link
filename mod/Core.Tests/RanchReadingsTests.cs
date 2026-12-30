@@ -100,17 +100,37 @@ public class RanchReadingsTests
             DateTimeOffset.MaxValue.AddDays(-1), oneHour);
         Assert.Equal([new FeedSupply("MelvorBase:Hay", "Hay", 1_000_000, 1, null)], far);
 
-        // More than 10 feeds: sorted soonest first, null last, then by id, capped at 10.
+        // More than 10 feeds: AllFeed keeps all sorted soonest first, null last, then by id; CapFeed/Feed caps at 10; JSON omits AllFeed.
         var many = new List<FeedReading>();
         for (int i = 11; i >= 1; i--)
         {
             many.Add(new FeedReading($"MelvorBase:F{i:D2}", $"F{i:D2}", i * 10, 10, 0));
         }
         many.Add(new FeedReading("MelvorBase:F00", "F00", 100, 10, 1.0));
+        IReadOnlyList<FeedSupply>? all = RanchReadings.AllFeed(many, Noon, oneHour);
+        Assert.Equal(12, all!.Count);
+        Assert.Equal("MelvorBase:F01", all[0].Id);
+        Assert.Equal("MelvorBase:F11", all[10].Id);
+        Assert.Equal("MelvorBase:F00", all[11].Id);
+
         IReadOnlyList<FeedSupply>? capped = RanchReadings.Feed(many, Noon, oneHour);
         Assert.Equal(10, capped!.Count);
         Assert.Equal("MelvorBase:F01", capped[0].Id);
         Assert.Equal("MelvorBase:F10", capped[^1].Id);
+
+        var cappedSnap = new Snapshot(
+            Noon, "running", "Hero", null, null, null,
+            new RanchingInfo(2, false, Noon, new RanchingNeeds(0, 0, null, 0, 0, 0), capped)
+            {
+                FeedingInterval = oneHour,
+                AllFeed = all,
+            },
+            new BankInfo(10, 100, []));
+        using JsonDocument doc = JsonDocument.Parse(JsonSerializer.Serialize(cappedSnap, Wire.Options));
+        JsonElement ranchEl = doc.RootElement.GetProperty("ranching");
+        Assert.Equal(10, ranchEl.GetProperty("feed").GetArrayLength());
+        Assert.False(ranchEl.TryGetProperty("all_feed", out _));
+        Assert.False(ranchEl.TryGetProperty("feeding_interval", out _));
     }
 
     [Theory]

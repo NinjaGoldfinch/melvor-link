@@ -697,8 +697,11 @@ public sealed class Alerts(string session, AlertSettings? settings = null)
 
     void EvaluateFeed(Snapshot snapshot, List<AlertEvent> events)
     {
-        if (snapshot.Ranching is not { Feed: { } feeds } ranching) return;
+        if (snapshot.Ranching is not { } ranching || (ranching.AllFeed ?? ranching.Feed) is not { } feeds) return;
         DateTimeOffset at = snapshot.TakenAt;
+        bool hasKnownSchedule = ranching.NextFeedingAt != null
+            && ranching.FeedingInterval is { } iv
+            && iv > TimeSpan.Zero;
 
         foreach (string key in (ReadOnlySpan<string>)["feed_out", "feed"])
         {
@@ -716,9 +719,11 @@ public sealed class Alerts(string session, AlertSettings? settings = null)
                     at));
                 return;
             }
-            if (current.Quantity >= current.PerFeeding
-                && current.RunsOutAt is { } runsOut
-                && runsOut - at > _settings.WineResolveTime)
+            bool restocked = current.Quantity >= current.PerFeeding
+                && (current.RunsOutAt is { } runsOut
+                    ? runsOut - at > _settings.WineResolveTime
+                    : hasKnownSchedule);
+            if (restocked)
             {
                 _open.Remove(key);
                 (string title, string? body) = AlertText.Restocked(

@@ -44,6 +44,10 @@ public static class RanchReadings
     }
 
     public static IReadOnlyList<FeedSupply>? Feed(
+        IReadOnlyList<FeedReading> readings, DateTimeOffset? nextFeedingAt, TimeSpan? interval) =>
+        CapFeed(AllFeed(readings, nextFeedingAt, interval));
+
+    public static IReadOnlyList<FeedSupply>? AllFeed(
         IReadOnlyList<FeedReading> readings, DateTimeOffset? nextFeedingAt, TimeSpan? interval)
     {
         var totals = new Dictionary<string, (string Name, int Quantity, double PerFeeding)>(StringComparer.Ordinal);
@@ -84,8 +88,15 @@ public static class RanchReadings
             return byTime != 0 ? byTime : string.CompareOrdinal(a.Id, b.Id);
         });
 
-        if (result.Count > MaxFeeds) result.RemoveRange(MaxFeeds, result.Count - MaxFeeds);
         return result;
+    }
+
+    public static IReadOnlyList<FeedSupply>? CapFeed(IReadOnlyList<FeedSupply>? feeds)
+    {
+        if (feeds is null || feeds.Count <= MaxFeeds) return feeds;
+        var capped = new FeedSupply[MaxFeeds];
+        for (int i = 0; i < MaxFeeds; i++) capped[i] = feeds[i];
+        return capped;
     }
 
     public static TimeSpan? IntervalFromMs(double milliseconds)

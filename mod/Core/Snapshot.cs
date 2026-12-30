@@ -69,6 +69,9 @@ public sealed record RanchingInfo(
 {
     [JsonIgnore]
     public TimeSpan? FeedingInterval { get; init; }
+
+    [JsonIgnore]
+    public IReadOnlyList<FeedSupply>? AllFeed { get; init; }
 }
 
 public sealed record LostItem(string Id, string Name);

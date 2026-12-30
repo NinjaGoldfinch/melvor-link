@@ -1985,9 +1985,18 @@ public class AlertsTests
             t = t.AddSeconds(5);
             Assert.Empty(alerts.Update(Snap(t, "Sam", ranching: Ranch(new FeedSupply("MelvorBase:Hay", "Hay", 600, 100, t.AddHours(5))))));
 
-            // Unknown time resolves nothing.
+            // Unknown time (timer not running or interval unknown) resolves nothing.
             t = t.AddSeconds(5);
-            Assert.Empty(alerts.Update(Snap(t, "Sam", ranching: Ranch(new FeedSupply("MelvorBase:Hay", "Hay", 2000, 100, null)))));
+            Assert.Empty(alerts.Update(Snap(t, "Sam", ranching: new RanchingInfo(
+                4, false, null, new RanchingNeeds(0, 0, null, 0, 0, 0),
+                [new FeedSupply("MelvorBase:Hay", "Hay", 2000, 100, null)])
+            {
+                FeedingInterval = TimeSpan.FromHours(1),
+            })));
+            t = t.AddSeconds(5);
+            Assert.Empty(alerts.Update(Snap(t, "Sam", ranching: new RanchingInfo(
+                4, false, t.AddHours(1), new RanchingNeeds(0, 0, null, 0, 0, 0),
+                [new FeedSupply("MelvorBase:Hay", "Hay", 2000, 100, null)]))));
 
             // Over 10h -> resolves with restocked.
             t = t.AddSeconds(5);
@@ -2054,6 +2063,149 @@ public class AlertsTests
                 ranching: Ranch(new FeedSupply("MelvorBase:Hay", "Hay", 2400, 0, null), barleyRestocked))));
             Assert.Equal("resolved", hayUnused.State);
             Assert.Equal("✅ Hay is no longer used", hayUnused.Title);
+        }
+    }
+
+    [Fact]
+    public void FeedEvaluatesAllFeedsBeyondTopTen()
+    {
+        Alerts alerts = SettledAlerts(Noon, character: "Sam");
+        DateTimeOffset t = Noon.AddSeconds(35);
+        TimeSpan interval = TimeSpan.FromHours(1);
+
+        RanchingInfo BuildRanch(DateTimeOffset? nextFeedingAt, IReadOnlyList<FeedReading> readings)
+        {
+            IReadOnlyList<FeedSupply>? all = RanchReadings.AllFeed(readings, nextFeedingAt, interval);
+            IReadOnlyList<FeedSupply>? capped = RanchReadings.CapFeed(all);
+            return new RanchingInfo(12, false, nextFeedingAt, new RanchingNeeds(0, 0, null, 0, 0, 0), capped)
+            {
+                FeedingInterval = interval,
+                AllFeed = all,
+            };
+        }
+
+        List<FeedReading> WithHay(int hayQty)
+        {
+            var list = new List<FeedReading> { new("MelvorBase:Hay", "Hay", hayQty, 10, 0) };
+            for (int i = 1; i <= 10; i++)
+                list.Add(new FeedReading($"MelvorBase:F{i:D2}", $"F{i:D2}", 130 + i, 10, 0));
+            return list;
+        }
+
+        // 100 Hay -> 10h left -> opens feed for Hay (sorts 1st).
+        AlertEvent opened = Assert.Single(alerts.Update(Snap(t, "Sam", ranching: BuildRanch(t.AddHours(1), WithHay(100)))));
+        Assert.Equal("🌾 Hay running low", opened.Title);
+
+        // Restock Hay to 150 (15h) while 10 other feeds are 13h..14h -> Hay sorts 11th (cut from Feed), stays open.
+        t = t.AddSeconds(5);
+        RanchingInfo midRanch = BuildRanch(t.AddHours(1), WithHay(150));
+        Assert.Equal(10, midRanch.Feed!.Count);
+        Assert.DoesNotContain(midRanch.Feed, f => f.Id == "MelvorBase:Hay");
+        Assert.Empty(alerts.Update(Snap(t, "Sam", ranching: midRanch)));
+
+        // Restock Hay to 200 (20h > 18h) -> still sorts 11th (cut from Feed), resolves as "restocked" (not "no longer used").
+        t = t.AddSeconds(5);
+        RanchingInfo fullRanch = BuildRanch(t.AddHours(1), WithHay(200));
+        Assert.Equal(10, fullRanch.Feed!.Count);
+        Assert.DoesNotContain(fullRanch.Feed, f => f.Id == "MelvorBase:Hay");
+        AlertEvent resolved = Assert.Single(alerts.Update(Snap(t, "Sam", ranching: fullRanch)));
+        Assert.Equal("resolved", resolved.State);
+        Assert.Equal("melvor-idle-2:Sam:feed", resolved.DedupeKey);
+        Assert.Equal("✅ Hay restocked", resolved.Title);
+        Assert.Equal(200, resolved.Fields["quantity"]);
+        Assert.Equal(t.AddHours(20), resolved.Fields["runs_out_at"]);
+
+        // Timer not running (all RunsOutAt null) with 11 feeds: 11th alphabetically ("MelvorBase:Zucchini") is empty -> opens feed_out.
+        t = t.AddSeconds(5);
+        var noTimerReadings = new List<FeedReading>();
+        for (int i = 1; i <= 10; i++)
+            noTimerReadings.Add(new FeedReading($"MelvorBase:F{i:D2}", $"F{i:D2}", 500, 10, 0));
+        noTimerReadings.Add(new FeedReading("MelvorBase:Zucchini", "Zucchini", 0, 10, 0));
+
+        RanchingInfo noTimerRanch = BuildRanch(null, noTimerReadings);
+        Assert.Equal(10, noTimerRanch.Feed!.Count);
+        Assert.DoesNotContain(noTimerRanch.Feed, f => f.Id == "MelvorBase:Zucchini");
+        AlertEvent zucOut = Assert.Single(alerts.Update(Snap(t, "Sam", ranching: noTimerRanch)));
+        Assert.Equal("ranching.feed_out", zucOut.Kind);
+        Assert.Equal("🛑 Out of Zucchini", zucOut.Title);
+        Assert.Equal("MelvorBase:Zucchini", zucOut.Fields["item_id"]);
+    }
+
+    [Fact]
+    public void FeedResolvesOverHundredYearsButNotWhenTimerStopped()
+    {
+        TimeSpan interval = TimeSpan.FromHours(1);
+
+        RanchingInfo BuildRanch(DateTimeOffset? nextFeedingAt, params FeedReading[] readings)
+        {
+            IReadOnlyList<FeedSupply>? all = RanchReadings.AllFeed(readings, nextFeedingAt, interval);
+            IReadOnlyList<FeedSupply>? capped = RanchReadings.CapFeed(all);
+            return new RanchingInfo(2, false, nextFeedingAt, new RanchingNeeds(0, 0, null, 0, 0, 0), capped)
+            {
+                FeedingInterval = interval,
+                AllFeed = all,
+            };
+        }
+
+        // Case 1: feed (low) -> timer stopped with 1,000,000 does not resolve; timer running with 1,000,000 (>100y) resolves as restocked.
+        {
+            Alerts alerts = SettledAlerts(Noon, character: "Sam");
+            DateTimeOffset t = Noon.AddSeconds(35);
+
+            AlertEvent opened = Assert.Single(alerts.Update(Snap(t, "Sam",
+                ranching: BuildRanch(t.AddHours(1),
+                    new FeedReading("MelvorBase:Hay", "Hay", 10, 1, 0),
+                    new FeedReading("MelvorBase:Barley", "Barley", 8, 1, 0)))));
+            Assert.Equal("🌾 Barley running low", opened.Title);
+
+            t = t.AddSeconds(5);
+            Assert.Empty(alerts.Update(Snap(t, "Sam",
+                ranching: BuildRanch(null,
+                    new FeedReading("MelvorBase:Hay", "Hay", 10, 1, 0),
+                    new FeedReading("MelvorBase:Barley", "Barley", 1_000_000, 1, 0)))));
+
+            t = t.AddSeconds(5);
+            AlertEvent resolved = Assert.Single(alerts.Update(Snap(t, "Sam",
+                ranching: BuildRanch(t.AddHours(1),
+                    new FeedReading("MelvorBase:Hay", "Hay", 10, 1, 0),
+                    new FeedReading("MelvorBase:Barley", "Barley", 1_000_000, 1, 0)))));
+            Assert.Equal("resolved", resolved.State);
+            Assert.Equal("melvor-idle-2:Sam:feed", resolved.DedupeKey);
+            Assert.Equal("✅ Barley restocked", resolved.Title);
+            Assert.Equal("1,000,000 left.\n\nSam · Woodcutting: Oak", resolved.Body);
+            Assert.Equal(1_000_000, resolved.Fields["quantity"]);
+            Assert.Null(resolved.Fields["runs_out_at"]);
+
+            // Next snapshot can now open Hay as low.
+            t = t.AddSeconds(5);
+            AlertEvent hayOpen = Assert.Single(alerts.Update(Snap(t, "Sam",
+                ranching: BuildRanch(t.AddHours(1),
+                    new FeedReading("MelvorBase:Hay", "Hay", 10, 1, 0),
+                    new FeedReading("MelvorBase:Barley", "Barley", 1_000_000, 1, 0)))));
+            Assert.Equal("🌾 Hay running low", hayOpen.Title);
+        }
+
+        // Case 2: feed_out -> timer stopped with 1,000,000 does not resolve; timer running with 1,000,000 (>100y) resolves as restocked.
+        {
+            Alerts alerts = SettledAlerts(Noon, character: "Sam");
+            DateTimeOffset t = Noon.AddSeconds(35);
+
+            AlertEvent outOpened = Assert.Single(alerts.Update(Snap(t, "Sam",
+                ranching: BuildRanch(t.AddHours(1), new FeedReading("MelvorBase:Hay", "Hay", 0, 1, 0)))));
+            Assert.Equal("ranching.feed_out", outOpened.Kind);
+
+            t = t.AddSeconds(5);
+            Assert.Empty(alerts.Update(Snap(t, "Sam",
+                ranching: BuildRanch(null, new FeedReading("MelvorBase:Hay", "Hay", 1_000_000, 1, 0)))));
+
+            t = t.AddSeconds(5);
+            AlertEvent resolved = Assert.Single(alerts.Update(Snap(t, "Sam",
+                ranching: BuildRanch(t.AddHours(1), new FeedReading("MelvorBase:Hay", "Hay", 1_000_000, 1, 0)))));
+            Assert.Equal("resolved", resolved.State);
+            Assert.Equal("melvor-idle-2:Sam:feed_out", resolved.DedupeKey);
+            Assert.Equal("✅ Hay restocked", resolved.Title);
+            Assert.Equal(1_000_000, resolved.Fields["quantity"]);
+            Assert.Null(resolved.Fields["runs_out_at"]);
         }
     }
 

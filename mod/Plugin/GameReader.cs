@@ -221,10 +221,12 @@ internal sealed class GameReader
         }
 
         IReadOnlyList<FeedSupply>? feed = null;
+        IReadOnlyList<FeedSupply>? allFeed = null;
         TimeSpan? interval = null;
         if (animals == 0)
         {
             feed = [];
+            allFeed = [];
         }
         else
         {
@@ -254,12 +256,14 @@ internal sealed class GameReader
                             }
                         }
                     }
-                    feed = RanchReadings.Feed(feedReadings, nextFeedingAt, interval);
+                    allFeed = RanchReadings.AllFeed(feedReadings, nextFeedingAt, interval);
+                    feed = RanchReadings.CapFeed(allFeed);
                 }
             }
             catch
             {
                 feed = null;
+                allFeed = null;
                 interval = null;
             }
         }
@@ -267,6 +271,7 @@ internal sealed class GameReader
         return new RanchingInfo(animals, ranching.Passive.RequiresAttention, nextFeedingAt, needs, feed)
         {
             FeedingInterval = interval,
+            AllFeed = allFeed,
         };
     }
 
