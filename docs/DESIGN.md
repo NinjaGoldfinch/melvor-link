@@ -292,8 +292,8 @@ Read in `ninja-notify`'s code (commit 5bbcad2: `incidents.rs`, `outbox.rs`, `con
 **Proposed.**
 
 - On SIGTERM the bridge refuses new connections, closes each mod's with 1001, and has 5 seconds to send what waits (read in `bridge/src/server.rs`).
-- Tried on 2026-12-30 with the mod's real connection code and the real bridge on one computer: the bridge ended within 10 ms, the mod saw the close, came back after its pause and sent its open alerts again with the same ids. An alert that was resolved while the bridge was down arrived afterwards.
-- Tried with 50 ms of delay each way: what the mod sent in about the last 0.1 seconds before the close was lost.
+- Tried on 2026-12-30 (taken from the text of the renewal's task) with the mod's real connection code and the real bridge on one computer: the bridge ended within 10 ms, the mod saw the close, came back after its pause and sent its open alerts again with the same ids. An alert that was resolved while the bridge was down arrived afterwards.
+- Tried on 2026-12-30 with 50 ms of delay each way (taken from the text of the renewal's task): what the mod sent in about the last 0.1 seconds before the close was lost.
 - `/status` has nothing to show until the mod is back, and the last activity it keeps for a closed game is gone too. With the game closed it then answers that nothing has come since the bridge started (read in `bridge/src/status.rs`).
 
 ### The same alert, and a game that goes

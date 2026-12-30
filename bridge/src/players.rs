@@ -99,10 +99,10 @@ enum Player {
 
 /// What the bridge remembers of each player.
 ///
-/// The alerts rule is here and nowhere else: **only the owner's alerts reach the hub.** The owner has a
-/// [`State`]. Another player has only a [`Latest`], which can make no event for the hub and keeps nothing of
-/// an alert: only the newest snapshot, when a fresh one last came, and what the last one that was not null
-/// said was running. So only the owner's open alerts are ever renewed. Its snapshot is kept as text, so that many of them fit in little memory.
+/// The alerts rule is here and nowhere else: **only the owner's alerts reach the hub**, renewals included.
+/// The owner has a [`State`]. Another player has only a [`Latest`], which can make no event for the hub and
+/// keeps nothing of an alert: only the newest snapshot, when a fresh one last came, and what the last one that
+/// was not null said was running. Its snapshot is kept as text, so that many of them fit in little memory.
 pub struct Players {
     players: Vec<Player>,
     started: Duration,

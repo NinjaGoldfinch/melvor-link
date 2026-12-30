@@ -563,6 +563,42 @@ fn one_sent_again_after_the_bridge_resolved_it_is_renewed() {
 }
 
 #[test]
+fn a_renewal_does_not_replace_the_id_kept_for_the_open_alert() {
+    let mut state = state();
+    let first = state.hello(at(0));
+    let open = alert("a:food:1", "food", "open");
+    passed(state.alert(first, at(0), &open));
+    assert!(state.renewal(at(1200)).is_some());
+    state.ended(first, at(1201));
+    assert_eq!(state.tick(at(1501)).len(), 1);
+
+    let second = state.hello(at(1600));
+    let again = passed(state.alert(second, at(1600), &open));
+    assert_eq!(again.state.as_deref(), Some("open"));
+    assert!(again.id.starts_with("bridge-"));
+}
+
+#[test]
+fn renewals_take_no_room_among_the_mods_ids() {
+    let mut state = state();
+    let connection = state.hello(at(0));
+    let mut death = alert("a:death:1", "x", "open");
+    death["state"] = Value::Null;
+    death["dedupe_key"] = Value::Null;
+    passed(state.alert(connection, at(0), &death));
+    passed(state.alert(connection, at(0), &alert("a:food:1", "food", "open")));
+
+    // More than the 1024 ids that are remembered.
+    for number in 1..=1025 {
+        assert!(state.renewal(at(number * 1200)).is_some());
+    }
+    assert!(matches!(
+        state.alert(connection, at(1025 * 1200), &death),
+        Alert::Repeated
+    ));
+}
+
+#[test]
 fn many_due_at_once_are_renewed_one_for_each_tick() {
     let mut state = state();
     let connection = state.hello(at(0));
