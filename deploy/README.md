@@ -54,7 +54,7 @@ First the settings of this repository on GitHub, all of them before the key is s
 5. A test of the environment's branch limit. `guard` refuses another branch first, so the test needs a copy of the workflow without it:
    - On a throwaway branch, with no pull request opened from it, change `deploy.yml` so that the job with `environment: prod` has no `needs: guard` and its only step is `run: echo reached`. Remove the `uses:` step with its `with:`.
    - Push the branch and start the workflow there: `gh workflow run deploy.yml --ref <branch> -f env=prod -f version=v0.0.0`.
-   - Look at the `deploy` job itself, not at the run's result, because `guard` fails on that branch anyway. GitHub must refuse the job because of the environment's rule, with no step run. If `echo` ran, the branch limit is wrong: do not store the key.
+   - Look at the `deploy` job itself (`deploy` is its id; GitHub lists it under its name, of the form `Deploy <version> to <env>`), not at the run's result, because `guard` fails on that branch anyway. GitHub must refuse the job because of the environment's rule, with no step run. If `echo` ran, the branch limit is wrong: do not store the key.
    - Delete the branch.
 
    Check that no repository secret is called `DEPLOY_SSH_KEY`.
@@ -117,7 +117,7 @@ On GitHub, under Actions, run `deploy` from `main` with `env` `prod` and the rel
 gh workflow run deploy.yml --ref main -f env=prod -f version=v0.1.0
 ```
 
-It refuses a tag that is not on `main`. The server unpacks the release, points `current` at it, restarts the unit and waits for `/healthz` to give the new version. If that does not happen within 30 seconds, it puts the release before back.
+It refuses a tag that is not on `main`. The server unpacks the release, points `current` at it, restarts the unit and waits for `/healthz` to give the new version. If that does not happen within 30 seconds, it puts the release before back. The ninja-admin panel reads the live version from the name of the deploy job, `Deploy <version> to <env>`, so do not change its form.
 
 To roll back, deploy an older tag. The server keeps the last five releases.
 
