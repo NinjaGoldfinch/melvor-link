@@ -38,6 +38,7 @@ public class MessagesTests
 
     [Theory]
     [InlineData("food-low-event.json", 1042)]
+    [InlineData("food-out-event.json", 1050)]
     [InlineData("food-resolved-event.json", 1044)]
     [InlineData("death-event.json", 1045)]
     [InlineData("supply-low-event.json", 1048)]

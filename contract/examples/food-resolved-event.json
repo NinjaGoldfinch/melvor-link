@@ -3,13 +3,14 @@
   "sent_at": "2026-12-29T07:02:00+13:00",
   "data": {
     "v": 1,
-    "id": "a1b2:food:3",
+    "id": "a1b2:food_out:4",
     "service": "melvor-idle-2",
-    "kind": "combat.food_low",
+    "kind": "combat.food_out",
     "severity": "error",
     "state": "resolved",
-    "dedupe_key": "melvor-idle-2:ExampleCharacter:food",
-    "title": "Food is no longer low",
+    "dedupe_key": "melvor-idle-2:ExampleCharacter:food_out",
+    "title": "✅ Example Food restocked",
+    "body": "500 left.\n\nExampleCharacter · Fighting: Example Enemy",
     "fields": {
       "character": "ExampleCharacter",
       "item_id": "MelvorBase:ExampleFood",

@@ -11,7 +11,8 @@ public sealed record AlertEvent(
     string? DedupeKey,
     string Title,
     IReadOnlyDictionary<string, object?> Fields,
-    DateTimeOffset OccurredAt);
+    DateTimeOffset OccurredAt,
+    string? Body = null);
 
 /// <summary>One player death, reported from the game's PlayerDied event.</summary>
-public sealed record Death(DateTimeOffset At, string Character, string? ItemId = null, int? Quantity = null);
+public sealed record Death(DateTimeOffset At, string Character, string? ItemId = null, int? Quantity = null, string? ItemName = null);

@@ -171,9 +171,17 @@ public sealed class MelvorLinkMod : IMod
         try
         {
             string character = Volatile.Read(ref _characterName);
-            _deaths.Enqueue(e.LostItem is { } lost
-                ? new Death(DateTimeOffset.Now, character, lost.Item.Id, (int)lost.Quantity)
-                : new Death(DateTimeOffset.Now, character));
+            if (e.LostItem is { } lost)
+            {
+                string? itemName = null;
+                try { itemName = lost.Item.DisplayName.GetPluralText(1); }
+                catch { }
+                _deaths.Enqueue(new Death(DateTimeOffset.Now, character, lost.Item.Id, (int)lost.Quantity, itemName));
+            }
+            else
+            {
+                _deaths.Enqueue(new Death(DateTimeOffset.Now, character));
+            }
         }
         catch { }
     }

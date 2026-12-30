@@ -61,7 +61,7 @@ public class AlertsTests
 
         Assert.Empty(alerts.Update(Snap(Noon.AddSeconds(6), action: null, bank: new BankInfo(7, 10)) with { Action = null }));
         IReadOnlyList<AlertEvent> opened = alerts.Update(Snap(Noon.AddSeconds(9), bank: new BankInfo(8, 10)) with { Action = null });
-        Assert.Equal(["activity.idle", "bank.full"], opened.Select(e => e.Kind));
+        Assert.Equal(["activity.idle", "bank.nearly_full"], opened.Select(e => e.Kind));
     }
 
     [Fact]
@@ -79,17 +79,24 @@ public class AlertsTests
         // Still warn -> no duplicate.
         Assert.Empty(alerts.Update(Snap(t.AddSeconds(5), combat: Combat(food: new Supply("shrimp", 10, t.AddMinutes(10))))));
 
-        // Worsens to 0 left -> error with same dedupe key.
-        AlertEvent error = Assert.Single(alerts.Update(Snap(t.AddSeconds(10), combat: Combat(food: new Supply("shrimp", 0, t.AddSeconds(10))))));
+        // Worsens to 0 left -> resolves food and opens food_out with its own dedupe key.
+        IReadOnlyList<AlertEvent> outEvents = alerts.Update(Snap(t.AddSeconds(10), combat: Combat(food: new Supply("shrimp", 0, t.AddSeconds(10)))));
+        Assert.Equal(2, outEvents.Count);
+        Assert.Equal("resolved", outEvents[0].State);
+        Assert.Equal("warn", outEvents[0].Severity);
+        Assert.Equal(warn.DedupeKey, outEvents[0].DedupeKey);
+
+        AlertEvent error = outEvents[1];
+        Assert.Equal("combat.food_out", error.Kind);
         Assert.Equal("error", error.Severity);
         Assert.Equal("open", error.State);
-        Assert.Equal(warn.DedupeKey, error.DedupeKey);
+        Assert.Equal("melvor-idle-2:Hero:food_out", error.DedupeKey);
 
         // Restocked above 45m and above 15 left -> resolves once with error severity.
         AlertEvent resolved = Assert.Single(alerts.Update(Snap(t.AddSeconds(15), combat: Combat(food: new Supply("shrimp", 100, t.AddMinutes(60))))));
         Assert.Equal("error", resolved.Severity);
         Assert.Equal("resolved", resolved.State);
-        Assert.Equal(warn.DedupeKey, resolved.DedupeKey);
+        Assert.Equal(error.DedupeKey, resolved.DedupeKey);
         Assert.Empty(alerts.Update(Snap(t.AddSeconds(20), combat: Combat(food: new Supply("shrimp", 100, t.AddMinutes(60))))));
     }
 
@@ -100,6 +107,7 @@ public class AlertsTests
         DateTimeOffset t = Noon.AddSeconds(35);
 
         AlertEvent noFood = Assert.Single(alerts.Update(Snap(t, combat: new CombatInfo(100, 100, null, null, null))));
+        Assert.Equal("combat.food_out", noFood.Kind);
         Assert.Equal("error", noFood.Severity);
         Assert.Equal("open", noFood.State);
 
@@ -107,7 +115,7 @@ public class AlertsTests
         AlertEvent resolved = Assert.Single(alerts.Update(Snap(t.AddSeconds(5), combat: null)));
         Assert.Equal("resolved", resolved.State);
         Assert.Equal("error", resolved.Severity);
-        Assert.Equal("The fight ended", resolved.Title);
+        Assert.Equal("✅ The fight has ended", resolved.Title);
     }
 
     [Fact]
@@ -120,21 +128,26 @@ public class AlertsTests
         Assert.Equal("combat.ammo_low", warn.Kind);
         Assert.Equal("warn", warn.Severity);
 
-        AlertEvent error = Assert.Single(alerts.Update(Snap(t.AddSeconds(5), combat: Combat(ammo: new Supply("ammo_type", 0)))));
+        IReadOnlyList<AlertEvent> outEvents = alerts.Update(Snap(t.AddSeconds(5), combat: Combat(ammo: new Supply("ammo_type", 0))));
+        Assert.Equal(2, outEvents.Count);
+        Assert.Equal("resolved", outEvents[0].State);
+        Assert.Equal(warn.DedupeKey, outEvents[0].DedupeKey);
+        AlertEvent error = outEvents[1];
+        Assert.Equal("combat.ammo_out", error.Kind);
         Assert.Equal("error", error.Severity);
         Assert.Equal("open", error.State);
-        Assert.Equal(warn.DedupeKey, error.DedupeKey);
+        Assert.Equal("melvor-idle-2:Hero:ammo_out", error.DedupeKey);
 
         AlertEvent noAmmoNeeded = Assert.Single(alerts.Update(Snap(t.AddSeconds(10), combat: Combat(ammo: null))));
         Assert.Equal("resolved", noAmmoNeeded.State);
         Assert.Equal("error", noAmmoNeeded.Severity);
-        Assert.Equal("No ammo needed", noAmmoNeeded.Title);
+        Assert.Equal("✅ ammo_type is no longer used", noAmmoNeeded.Title);
 
-        // Combat ending also resolves an open ammo alert with "The fight ended".
+        // Combat ending also resolves an open ammo alert with "✅ The fight has ended".
         Assert.Single(alerts.Update(Snap(t.AddSeconds(15), combat: Combat(ammo: new Supply("arrows", 5)))));
         AlertEvent fightEnded = Assert.Single(alerts.Update(Snap(t.AddSeconds(20), combat: null)));
         Assert.Equal("resolved", fightEnded.State);
-        Assert.Equal("The fight ended", fightEnded.Title);
+        Assert.Equal("✅ The fight has ended", fightEnded.Title);
     }
 
     [Fact]
@@ -156,9 +169,14 @@ public class AlertsTests
             new RuneSupply("air", 4, 3, t),
             new RuneSupply("mind", 1, 200, t.AddMinutes(60)),
         ]);
-        AlertEvent err = Assert.Single(alerts.Update(Snap(t.AddSeconds(5), combat: Combat(spell: spellErr))));
+        IReadOnlyList<AlertEvent> errEvents = alerts.Update(Snap(t.AddSeconds(5), combat: Combat(spell: spellErr)));
+        Assert.Equal(2, errEvents.Count);
+        Assert.Equal("resolved", errEvents[0].State);
+        Assert.Equal(warn.DedupeKey, errEvents[0].DedupeKey);
+        AlertEvent err = errEvents[1];
+        Assert.Equal("combat.runes_out", err.Kind);
         Assert.Equal("error", err.Severity);
-        Assert.Equal(warn.DedupeKey, err.DedupeKey);
+        Assert.Equal("melvor-idle-2:Hero:runes_out", err.DedupeKey);
 
         var spellOk = new SpellInfo("bolt", [
             new RuneSupply("air", 4, 2000, t.AddMinutes(50)),
@@ -167,24 +185,24 @@ public class AlertsTests
         AlertEvent resolved = Assert.Single(alerts.Update(Snap(t.AddSeconds(10), combat: Combat(spell: spellOk))));
         Assert.Equal("resolved", resolved.State);
         Assert.Equal("error", resolved.Severity);
-        Assert.Equal("Runes are no longer low", resolved.Title);
+        Assert.Equal("✅ air restocked", resolved.Title);
 
         // No spell or spell with no rune costs also resolves an open rune alert.
         Assert.Single(alerts.Update(Snap(t.AddSeconds(15), combat: Combat(spell: spellErr))));
         AlertEvent noSpell = Assert.Single(alerts.Update(Snap(t.AddSeconds(20), combat: Combat(spell: null))));
         Assert.Equal("resolved", noSpell.State);
-        Assert.Equal("No runes needed", noSpell.Title);
+        Assert.Equal("✅ air is no longer used", noSpell.Title);
 
         Assert.Single(alerts.Update(Snap(t.AddSeconds(22), combat: Combat(spell: spellErr))));
         AlertEvent freeSpell = Assert.Single(alerts.Update(Snap(t.AddSeconds(24), combat: Combat(spell: new SpellInfo("free", [])))));
         Assert.Equal("resolved", freeSpell.State);
-        Assert.Equal("No runes needed", freeSpell.Title);
+        Assert.Equal("✅ air is no longer used", freeSpell.Title);
 
-        // Combat ending resolves an open rune alert as "The fight ended".
+        // Combat ending resolves an open rune alert as "✅ The fight has ended".
         Assert.Single(alerts.Update(Snap(t.AddSeconds(25), combat: Combat(spell: spellErr))));
         AlertEvent fightEnded = Assert.Single(alerts.Update(Snap(t.AddSeconds(30), combat: null)));
         Assert.Equal("resolved", fightEnded.State);
-        Assert.Equal("The fight ended", fightEnded.Title);
+        Assert.Equal("✅ The fight has ended", fightEnded.Title);
     }
 
     [Fact]
@@ -291,11 +309,16 @@ public class AlertsTests
         Assert.Equal("farming.wine_low", info.Kind);
         Assert.Equal("info", info.Severity);
 
-        // Used up -> drops out with null RunsOutAt while plots are empty -> worsens to warn.
-        AlertEvent warn = Assert.Single(alerts.Update(Snap(t.AddSeconds(5),
-            farming: new FarmingInfo(0, 0, 0, 2, null, [new Supply("wine", 0, null)]))));
+        // Used up -> drops out with null RunsOutAt while plots are empty -> resolves wine, opens wine_out.
+        IReadOnlyList<AlertEvent> warnEvents = alerts.Update(Snap(t.AddSeconds(5),
+            farming: new FarmingInfo(0, 0, 0, 2, null, [new Supply("wine", 0, null)])));
+        Assert.Equal(2, warnEvents.Count);
+        Assert.Equal("resolved", warnEvents[0].State);
+        Assert.Equal(info.DedupeKey, warnEvents[0].DedupeKey);
+        AlertEvent warn = warnEvents[1];
+        Assert.Equal("farming.wine_out", warn.Kind);
         Assert.Equal("warn", warn.Severity);
-        Assert.Equal(info.DedupeKey, warn.DedupeKey);
+        Assert.Equal("melvor-idle-2:Hero:wine_out", warn.DedupeKey);
 
         // Restocked in bank, still null RunsOutAt while plots are empty -> stays open!
         Assert.Empty(alerts.Update(Snap(t.AddSeconds(10),
@@ -306,7 +329,7 @@ public class AlertsTests
             farming: new FarmingInfo(0, 2, 0, 0, null, []))));
         Assert.Equal("resolved", resolved.State);
         Assert.Equal("warn", resolved.Severity);
-        Assert.Equal("No automation uses it now", resolved.Title);
+        Assert.Equal("✅ wine is no longer used", resolved.Title);
         Assert.Equal("wine", resolved.Fields["item_id"]);
         Assert.Null(resolved.Fields["quantity"]);
     }
@@ -350,7 +373,7 @@ public class AlertsTests
         Assert.Equal("resolved", resolved.State);
         Assert.Equal("wine_b", resolved.Fields["item_id"]);
         Assert.Equal(200, resolved.Fields["quantity"]);
-        Assert.Equal("Farming automation items are no longer low", resolved.Title);
+        Assert.Equal("✅ wine_b restocked", resolved.Title);
 
         // If wine_b drops out of the list while wine_a remains > 18h, it resolves with the neutral title.
         Assert.Single(alerts.Update(Snap(t.AddSeconds(10), farming: new FarmingInfo(0, 2, 0, 0, null, [
@@ -363,7 +386,7 @@ public class AlertsTests
         Assert.Equal("resolved", stopped.State);
         Assert.Equal("wine_b", stopped.Fields["item_id"]);
         Assert.Null(stopped.Fields["quantity"]);
-        Assert.Equal("No automation uses it now", stopped.Title);
+        Assert.Equal("✅ wine_b is no longer used", stopped.Title);
     }
 
     [Fact]
@@ -464,16 +487,22 @@ public class AlertsTests
         DateTimeOffset t = Noon.AddSeconds(35);
 
         AlertEvent info = Assert.Single(alerts.Update(Snap(t, bank: new BankInfo(95, 100))));
-        Assert.Equal("bank.full", info.Kind);
+        Assert.Equal("bank.nearly_full", info.Kind);
         Assert.Equal("info", info.Severity);
 
-        AlertEvent warn = Assert.Single(alerts.Update(Snap(t.AddSeconds(5), bank: new BankInfo(100, 100))));
+        IReadOnlyList<AlertEvent> fullEvents = alerts.Update(Snap(t.AddSeconds(5), bank: new BankInfo(100, 100)));
+        Assert.Equal(2, fullEvents.Count);
+        Assert.Equal("resolved", fullEvents[0].State);
+        Assert.Equal(info.DedupeKey, fullEvents[0].DedupeKey);
+        AlertEvent warn = fullEvents[1];
+        Assert.Equal("bank.full", warn.Kind);
         Assert.Equal("warn", warn.Severity);
-        Assert.Equal(info.DedupeKey, warn.DedupeKey);
+        Assert.Equal("melvor-idle-2:Hero:bank_full", warn.DedupeKey);
 
         AlertEvent resolved = Assert.Single(alerts.Update(Snap(t.AddSeconds(10), bank: new BankInfo(91, 100))));
         Assert.Equal("resolved", resolved.State);
         Assert.Equal("warn", resolved.Severity);
+        Assert.Equal(warn.DedupeKey, resolved.DedupeKey);
     }
 
     [Fact]
@@ -487,14 +516,14 @@ public class AlertsTests
         Assert.Equal("error", lost.Severity);
         Assert.Null(lost.DedupeKey);
         Assert.Null(lost.State);
-        Assert.Equal("Died, lost 1 MelvorBase:Helm", lost.Title);
+        Assert.Equal("💀 You died in a fight", lost.Title);
 
         // Settle with an action, then die with nothing lost.
         Assert.Empty(alerts.Update(Snap(Noon)));
         Assert.Empty(alerts.Update(Snap(Noon.AddSeconds(30))));
 
         AlertEvent nothing = Assert.Single(alerts.Died(new Death(Noon.AddSeconds(35), "Hero")));
-        Assert.Equal("Died, lost nothing", nothing.Title);
+        Assert.Equal("💀 You died in a fight", nothing.Title);
         Assert.Null(nothing.Fields["item_id"]);
         Assert.Null(nothing.Fields["quantity"]);
 
@@ -563,9 +592,9 @@ public class AlertsTests
         Assert.All(closed, e =>
         {
             Assert.Equal("resolved", e.State);
-            Assert.Equal("Character closed", e.Title);
+            Assert.Equal("✅ Character closed", e.Title);
         });
-        Assert.Equal(["melvor-idle-2:Alice:idle", "melvor-idle-2:Alice:bank"], closed.Select(e => e.DedupeKey));
+        Assert.Equal(["melvor-idle-2:Alice:idle", "melvor-idle-2:Alice:bank_full"], closed.Select(e => e.DedupeKey));
 
         // Reopened at t + 23s (only 8s after last snapshot!): must settle for 30s and _actionSeen is false.
         DateTimeOffset reopen = t.AddSeconds(23);
@@ -579,12 +608,12 @@ public class AlertsTests
         DateTimeOffset switchAt = reopen.AddSeconds(38);
         AlertEvent aliceResolved = Assert.Single(alerts.Update(Snap(switchAt, character: "Bob", bank: new BankInfo(100, 100))));
         Assert.Equal("resolved", aliceResolved.State);
-        Assert.Equal("melvor-idle-2:Alice:bank", aliceResolved.DedupeKey);
-        Assert.Equal("Character closed", aliceResolved.Title);
+        Assert.Equal("melvor-idle-2:Alice:bank_full", aliceResolved.DedupeKey);
+        Assert.Equal("✅ Character closed", aliceResolved.Title);
 
         Assert.Empty(alerts.Update(Snap(switchAt.AddSeconds(25), character: "Bob", bank: new BankInfo(100, 100))));
         AlertEvent bobBank = Assert.Single(alerts.Update(Snap(switchAt.AddSeconds(30), character: "Bob", bank: new BankInfo(100, 100))));
-        Assert.Equal("melvor-idle-2:Bob:bank", bobBank.DedupeKey);
+        Assert.Equal("melvor-idle-2:Bob:bank_full", bobBank.DedupeKey);
     }
 
     [Fact]
@@ -616,11 +645,11 @@ public class AlertsTests
 
         var expected = new (string Kind, string Severity, string? DedupeKey)[]
         {
-            ("combat.food_low", "error", "melvor-idle-2:Hero:food"),
-            ("combat.ammo_low", "error", "melvor-idle-2:Hero:ammo"),
-            ("combat.runes_low", "error", "melvor-idle-2:Hero:runes"),
-            ("farming.wine_low", "warn", "melvor-idle-2:Hero:wine"),
-            ("bank.full", "warn", "melvor-idle-2:Hero:bank"),
+            ("combat.food_out", "error", "melvor-idle-2:Hero:food_out"),
+            ("combat.ammo_out", "error", "melvor-idle-2:Hero:ammo_out"),
+            ("combat.runes_out", "error", "melvor-idle-2:Hero:runes_out"),
+            ("farming.wine_out", "warn", "melvor-idle-2:Hero:wine_out"),
+            ("bank.full", "warn", "melvor-idle-2:Hero:bank_full"),
             ("activity.idle", "warn", "melvor-idle-2:Hero:idle"),
             ("farming.ready", "info", "melvor-idle-2:Hero:farming"),
             ("ranching.attention", "info", "melvor-idle-2:Hero:ranching"),
@@ -791,7 +820,7 @@ public class AlertsTests
         Assert.Equal("warn", opened.Severity);
         Assert.Equal("open", opened.State);
         Assert.Equal("melvor-idle-2:Hero:supply", opened.DedupeKey);
-        Assert.Equal("Low Reinforced Snare: 20 left", opened.Title);
+        Assert.Equal("🪤 Reinforced Snare running low", opened.Title);
         Assert.Equal("Hero", opened.Fields["character"]);
         Assert.Equal("MelvorBase:Trap", opened.Fields["item_id"]);
         Assert.Equal("Reinforced Snare", opened.Fields["item"]);
@@ -812,7 +841,7 @@ public class AlertsTests
         Assert.Equal("resolved", resolved.State);
         Assert.Equal("warn", resolved.Severity);
         Assert.Equal(opened.DedupeKey, resolved.DedupeKey);
-        Assert.Equal("Reinforced Snare is no longer low", resolved.Title);
+        Assert.Equal("✅ Reinforced Snare restocked", resolved.Title);
         Assert.Equal("MelvorBase:Trap", resolved.Fields["item_id"]);
         Assert.Equal("Reinforced Snare", resolved.Fields["item"]);
         Assert.Equal(500L, resolved.Fields["quantity"]);
@@ -848,7 +877,7 @@ public class AlertsTests
         t = t.AddSeconds(20);
         AlertEvent resolved = Assert.Single(alerts.Update(HuntSnap(t)));
         Assert.Equal("resolved", resolved.State);
-        Assert.Equal("Reinforced Snare is no longer used", resolved.Title);
+        Assert.Equal("✅ Reinforced Snare is no longer used", resolved.Title);
         Assert.Equal("MelvorBase:Trap", resolved.Fields["item_id"]);
         Assert.Equal("Reinforced Snare", resolved.Fields["item"]);
         Assert.Null(resolved.Fields["quantity"]);
@@ -861,7 +890,7 @@ public class AlertsTests
         Assert.Single(alerts.Update(HuntSnap(t, supplies: Trap(10, t.AddMinutes(15)))));
         t = t.AddSeconds(20);
         AlertEvent fromNull = Assert.Single(alerts.Update(Snap(t, action: new ActionInfo("MelvorBase:Hunting", "Crimson Bear", null, null))));
-        Assert.Equal("Reinforced Snare is no longer used", fromNull.Title);
+        Assert.Equal("✅ Reinforced Snare is no longer used", fromNull.Title);
     }
 
     public enum ActivityEnd { Stop, ChangeSkill, ChangeTarget, ChangeCharacter }
@@ -897,7 +926,7 @@ public class AlertsTests
         };
         AlertEvent resolved = Assert.Single(openCase.Update(endedSnap));
         Assert.Equal("resolved", resolved.State);
-        Assert.Equal(end == ActivityEnd.ChangeCharacter ? "Character closed" : "The activity ended", resolved.Title);
+        Assert.Equal(end == ActivityEnd.ChangeCharacter ? "✅ Character closed" : "✅ The activity has ended", resolved.Title);
         Assert.Null(resolved.Fields["quantity"]);
         Assert.Null(resolved.Fields["runs_out_at"]);
         if (end == ActivityEnd.ChangeCharacter)
@@ -939,10 +968,10 @@ public class AlertsTests
                 break;
         }
 
-        // Closing explicitly also resolves open supply alert with "Character closed".
+        // Closing explicitly also resolves open supply alert with "✅ Character closed".
         AlertEvent closed = Assert.Single(control.Closed(ct.AddSeconds(25)));
         Assert.Equal("resolved", closed.State);
-        Assert.Equal("Character closed", closed.Title);
+        Assert.Equal("✅ Character closed", closed.Title);
         Assert.Null(closed.Fields["item_id"]);
         Assert.Null(closed.Fields["item"]);
     }
@@ -1001,7 +1030,7 @@ public class AlertsTests
         Assert.Empty(alerts.Update(HuntSnap(t.AddSeconds(20), target: "Polar Bear", supplies: Trap(20, t.AddSeconds(20).AddMinutes(25)))));
         AlertEvent ended = Assert.Single(alerts.Update(HuntSnap(t.AddSeconds(30), target: "Polar Bear", supplies: Trap(20, t.AddSeconds(30).AddMinutes(25)))));
         Assert.Equal("resolved", ended.State);
-        Assert.Equal("The activity ended", ended.Title);
+        Assert.Equal("✅ The activity has ended", ended.Title);
     }
 
     [Fact]
@@ -1064,7 +1093,7 @@ public class AlertsTests
 
         t = t.AddSeconds(20);
         AlertEvent opened = Assert.Single(alerts.Update(HuntSnap(t, supplies: Trap(large, t.AddMinutes(25), "MelvorBase:Prayer", "Prayer Points", "currency"))));
-        Assert.Equal($"Low Prayer Points: {large} left", opened.Title);
+        Assert.Equal("🪤 Prayer Points running low", opened.Title);
         Assert.Equal(large, opened.Fields["quantity"]);
 
         // Food alert events are unchanged when action.supplies holds non-alerting items.
@@ -1085,7 +1114,641 @@ public class AlertsTests
 
         JsonElement without = JsonSerializer.SerializeToElement(RunFood(false), Wire.Options);
         JsonElement with = JsonSerializer.SerializeToElement(RunFood(true), Wire.Options);
-        Assert.Equal(3, without.GetArrayLength());
+        Assert.Equal(4, without.GetArrayLength());
         Assert.True(JsonElement.DeepEquals(without, with));
+    }
+
+    [Fact]
+    public void EveryAlertRowMatchesOwnerWordingOpenAndResolved()
+    {
+        TimeSpan plus13 = TimeSpan.FromHours(13);
+        DateTimeOffset At(int hour, int minute, int second = 0) => new(2026, 12, 29, hour, minute, second, plus13);
+
+        var samFight = new ActionInfo("MelvorBase:Combat", "Black Knight");
+        var samHunt = new ActionInfo(
+            "MelvorBase:Hunting", "Wild Wolf",
+            [new SkillInfo("MelvorBase:Hunting", "Hunting", 81, 0, 100, null, null)], null);
+
+        // 1. food + food_out
+        {
+            Alerts alerts = SettledAlerts(At(2, 50), character: "Sam");
+            DateTimeOffset t = At(2, 51);
+            AlertEvent open = Assert.Single(alerts.Update(Snap(t, "Sam", samFight,
+                Combat(food: new Supply("MelvorBase:Cooked_Trout", 212, t.AddMinutes(28), "Cooked Trout"), hp: 310, maxHp: 420))));
+            Assert.Equal("combat.food_low", open.Kind);
+            Assert.Equal("warn", open.Severity);
+            Assert.Equal("🍖 Cooked Trout running low", open.Title);
+            Assert.Equal("212 left, gone in about 28 minutes (3:19 am).\n\nSam · Fighting: Black Knight", open.Body);
+
+            AlertEvent resolved = Assert.Single(alerts.Update(Snap(t.AddSeconds(5), "Sam", samFight,
+                Combat(food: new Supply("MelvorBase:Cooked_Trout", 640, t.AddSeconds(5).AddHours(13), "Cooked Trout")))));
+            Assert.Equal("✅ Cooked Trout restocked", resolved.Title);
+            Assert.Equal("640 left, enough for about 13 hours.\n\nSam · Fighting: Black Knight", resolved.Body);
+
+            AlertEvent outEv = Assert.Single(alerts.Update(Snap(t.AddSeconds(10), "Sam", samFight,
+                new CombatInfo(310, 420, null, null, null))));
+            Assert.Equal("combat.food_out", outEv.Kind);
+            Assert.Equal("error", outEv.Severity);
+            Assert.Equal("🛑 No food left", outEv.Title);
+            Assert.Equal("Health 310 of 420.\n\nSam · Fighting: Black Knight", outEv.Body);
+        }
+
+        // 2. ammo + ammo_out
+        {
+            Alerts alerts = SettledAlerts(At(2, 50), character: "Sam");
+            DateTimeOffset t = At(2, 51);
+            AlertEvent open = Assert.Single(alerts.Update(Snap(t, "Sam", samFight,
+                Combat(ammo: new Supply("MelvorBase:Iron_Arrows", 212, t.AddMinutes(28), "Iron Arrows")))));
+            Assert.Equal("🏹 Iron Arrows running low", open.Title);
+            Assert.Equal("212 left, gone in about 28 minutes (3:19 am).\n\nSam · Fighting: Black Knight", open.Body);
+
+            IReadOnlyList<AlertEvent> toOut = alerts.Update(Snap(t.AddSeconds(5), "Sam", samFight,
+                Combat(ammo: new Supply("MelvorBase:Arrow", 0, null, "Arrows"))));
+            Assert.Equal(2, toOut.Count);
+            Assert.Equal("🛑 Iron Arrows has run out", toOut[0].Title);
+            Assert.Equal("Sam · Fighting: Black Knight", toOut[0].Body);
+            Assert.Equal("🛑 Out of ammo", toOut[1].Title);
+            Assert.Equal("Sam · Fighting: Black Knight", toOut[1].Body);
+
+            AlertEvent restocked = Assert.Single(alerts.Update(Snap(t.AddSeconds(10), "Sam", samFight,
+                Combat(ammo: new Supply("MelvorBase:Iron_Arrows", 640, t.AddSeconds(10).AddHours(13), "Iron Arrows")))));
+            Assert.Equal("✅ Iron Arrows restocked", restocked.Title);
+            Assert.Equal("640 left, enough for about 13 hours.\n\nSam · Fighting: Black Knight", restocked.Body);
+        }
+
+        // 3. runes + runes_out (with Next and Fire Blast)
+        {
+            Alerts alerts = SettledAlerts(At(2, 50), character: "Sam");
+            DateTimeOffset t = At(2, 51);
+            var lowSpell = new SpellInfo("MelvorBase:Fire_Blast", [
+                new RuneSupply("MelvorBase:Fire_Rune", 5, 212, t.AddMinutes(28), "Fire Rune"),
+                new RuneSupply("MelvorBase:Air_Rune", 4, 800, t.AddHours(4), "Air Rune"),
+                new RuneSupply("MelvorBase:Earth_Rune", 1, 9000, t.AddHours(30), "Earth Rune"),
+            ], "Fire Blast");
+            AlertEvent open = Assert.Single(alerts.Update(Snap(t, "Sam", samFight, Combat(spell: lowSpell))));
+            Assert.Equal("🔮 Fire Rune running low", open.Title);
+            Assert.Equal("212 left, gone in about 28 minutes (3:19 am).\nNext: Air Rune, in about 4 hours.\n\nSam · Fighting: Black Knight", open.Body);
+
+            var outSpell = new SpellInfo("MelvorBase:Fire_Blast", [
+                new RuneSupply("MelvorBase:Fire_Rune", 5, 3, t.AddSeconds(5), "Fire Rune"),
+                new RuneSupply("MelvorBase:Air_Rune", 4, 800, t.AddHours(4), "Air Rune"),
+            ], "Fire Blast");
+            IReadOnlyList<AlertEvent> toOut = alerts.Update(Snap(t.AddSeconds(5), "Sam", samFight, Combat(spell: outSpell)));
+            Assert.Equal(2, toOut.Count);
+            Assert.Equal("🛑 Fire Rune has run out", toOut[0].Title);
+            Assert.Equal("🛑 Can't cast Fire Blast", toOut[1].Title);
+            Assert.Equal("Not enough Fire Rune: 3 left, a cast needs 5.\n\nSam · Fighting: Black Knight", toOut[1].Body);
+
+            var okSpell = new SpellInfo("MelvorBase:Fire_Blast", [
+                new RuneSupply("MelvorBase:Fire_Rune", 5, 640, t.AddSeconds(10).AddHours(13), "Fire Rune"),
+                new RuneSupply("MelvorBase:Air_Rune", 4, 800, t.AddHours(14), "Air Rune"),
+            ], "Fire Blast");
+            AlertEvent resolved = Assert.Single(alerts.Update(Snap(t.AddSeconds(10), "Sam", samFight, Combat(spell: okSpell))));
+            Assert.Equal("✅ Fire Rune restocked", resolved.Title);
+            Assert.Equal("640 left, enough for about 13 hours.\n\nSam · Fighting: Black Knight", resolved.Body);
+        }
+
+        // 4. supply (Crafting 📦 with Next, plus Hunting 🪤 and combat currency 🙏)
+        {
+            Alerts alerts = SettledAlerts(At(2, 50), character: "Sam");
+            DateTimeOffset t = At(2, 51);
+            ActionInfo Craft(DateTimeOffset at, long leatherQty, DateTimeOffset? leatherAt, DateTimeOffset? threadAt) =>
+                new("MelvorBase:Crafting", "Leather Body",
+                    [new SkillInfo("MelvorBase:Crafting", "Crafting", 50, 0, 100, null, null)],
+                    [
+                        new UsedSupply("MelvorBase:Leather", "Leather", "item", leatherQty, leatherAt),
+                        new UsedSupply("MelvorBase:Thread", "Thread", "item", 500, threadAt),
+                    ]);
+
+            Assert.Empty(alerts.Update(Snap(t, "Sam", Craft(t, 1000, t.AddHours(1), t.AddHours(4)))));
+            StepWithoutAlert(alerts, ref t, TimeSpan.FromMinutes(5), at => Snap(at, "Sam", Craft(at, 1000, at.AddHours(1), at.AddHours(4))));
+
+            t = t.AddSeconds(5);
+            AlertEvent open = Assert.Single(alerts.Update(Snap(t, "Sam", Craft(t, 212, t.AddMinutes(28), t.AddHours(4)))));
+            Assert.Equal("📦 Leather running low", open.Title);
+            Assert.Equal($"212 left, gone in about 28 minutes ({AlertText.Clock(t.AddMinutes(28), plus13)}).\nNext: Thread, in about 4 hours.\n\nSam · Crafting: Leather Body", open.Body);
+
+            AlertEvent resolved = Assert.Single(alerts.Update(Snap(t.AddSeconds(5), "Sam", Craft(t.AddSeconds(5), 640, t.AddSeconds(5).AddHours(13), t.AddHours(14)))));
+            Assert.Equal("✅ Leather restocked", resolved.Title);
+            Assert.Equal("640 left, enough for about 13 hours.\n\nSam · Crafting: Leather Body", resolved.Body);
+        }
+
+        // 5. idle (started -> ran 3h5m -> stopped -> resumed)
+        {
+            Alerts alerts = SettledAlerts(At(2, 50), character: "Sam");
+            DateTimeOffset t = At(2, 51);
+            Assert.Empty(alerts.Update(Snap(t, "Sam", samHunt)));
+            DateTimeOffset endHunt = t.AddHours(3).AddMinutes(5);
+            StepWithoutAlert(alerts, ref t, TimeSpan.FromHours(3) + TimeSpan.FromMinutes(5),
+                at => Snap(at, "Sam", samHunt));
+            Assert.Equal(endHunt, t);
+
+            Assert.Empty(alerts.Update(Snap(t.AddSeconds(5), "Sam") with { Action = null }));
+            AlertEvent idle = Assert.Single(alerts.Update(Snap(t.AddSeconds(15), "Sam") with { Action = null }));
+            Assert.Equal("⏸️ Hunting stopped", idle.Title);
+            Assert.Equal("Wild Wolf, level 81, for 3 hours 5 minutes.\n\nSam", idle.Body);
+
+            AlertEvent runningAgain = Assert.Single(alerts.Update(Snap(t.AddSeconds(20), "Sam", samHunt)));
+            Assert.Equal("✅ Running again", runningAgain.Title);
+            Assert.Equal("Sam · Hunting: Wild Wolf", runningAgain.Body);
+        }
+
+        // 6. farming
+        {
+            Alerts alerts = SettledAlerts(At(2, 49), character: "Sam");
+            DateTimeOffset t = At(2, 50);
+            Assert.Empty(alerts.Update(Snap(t, "Sam", samHunt, farming: new FarmingInfo(4, 13, 0, 0, At(3, 41)))));
+            StepWithoutAlert(alerts, ref t, TimeSpan.FromSeconds(55),
+                at => Snap(at, "Sam", samHunt, farming: new FarmingInfo(4, 13, 0, 0, At(3, 41))));
+            t = t.AddSeconds(5); // 2:51 am
+            AlertEvent farm = Assert.Single(alerts.Update(Snap(t, "Sam", samHunt, farming: new FarmingInfo(4, 13, 0, 0, At(3, 41)))));
+            Assert.Equal("🌱 4 plots are ready", farm.Title);
+            Assert.Equal("13 growing, the next in about 50 minutes (3:41 am).\n\nSam · Hunting: Wild Wolf", farm.Body);
+
+            AlertEvent farmRes = Assert.Single(alerts.Update(Snap(t.AddSeconds(5), "Sam", samHunt, farming: new FarmingInfo(0, 17, 0, 0, At(3, 41)))));
+            Assert.Equal("✅ No plots are ready", farmRes.Title);
+            Assert.Equal("Sam · Hunting: Wild Wolf", farmRes.Body);
+        }
+
+        // 7. wine + wine_out
+        {
+            Alerts alerts = SettledAlerts(At(2, 50), character: "Sam");
+            DateTimeOffset t = At(2, 51);
+            AlertEvent wine = Assert.Single(alerts.Update(Snap(t, "Sam", samHunt,
+                farming: new FarmingInfo(0, 5, 0, 0, null, [new Supply("MelvorBase:ExampleWine", 120, At(13, 50), "Example Wine")]))));
+            Assert.Equal("farming.wine_low", wine.Kind);
+            Assert.Equal("info", wine.Severity);
+            Assert.Equal("🍷 Example Wine running low", wine.Title);
+            Assert.Equal("120 left, gone in about 10 hours (1:50 pm).\n\nSam · Hunting: Wild Wolf", wine.Body);
+
+            IReadOnlyList<AlertEvent> wineOut = alerts.Update(Snap(t.AddSeconds(5), "Sam", samHunt,
+                farming: new FarmingInfo(0, 0, 0, 9, null, [new Supply("MelvorBase:ExampleWine", 0, t.AddSeconds(5), "Example Wine")])));
+            Assert.Equal(2, wineOut.Count);
+            Assert.Equal("🛑 Example Wine has run out", wineOut[0].Title);
+            Assert.Equal("farming.wine_out", wineOut[1].Kind);
+            Assert.Equal("warn", wineOut[1].Severity);
+            Assert.Equal("🛑 Out of Example Wine", wineOut[1].Title);
+            Assert.Equal("9 plots are empty.\n\nSam · Hunting: Wild Wolf", wineOut[1].Body);
+
+            AlertEvent wineRes = Assert.Single(alerts.Update(Snap(t.AddSeconds(10), "Sam", samHunt,
+                farming: new FarmingInfo(0, 9, 0, 0, null, [new Supply("MelvorBase:ExampleWine", 640, t.AddSeconds(10).AddHours(20), "Example Wine")]))));
+            Assert.Equal("✅ Example Wine restocked", wineRes.Title);
+            Assert.Equal("640 left, enough for about 20 hours.\n\nSam · Hunting: Wild Wolf", wineRes.Body);
+        }
+
+        // 8. bank + bank_full
+        {
+            Alerts alerts = SettledAlerts(At(2, 50), character: "Sam");
+            DateTimeOffset t = At(2, 51);
+            AlertEvent bank = Assert.Single(alerts.Update(Snap(t, "Sam", samHunt, bank: new BankInfo(2302, 2305))));
+            Assert.Equal("bank.nearly_full", bank.Kind);
+            Assert.Equal("info", bank.Severity);
+            Assert.Equal("🎒 Bank nearly full", bank.Title);
+            Assert.Equal("3 slots left of 2,305.\n\nSam · Hunting: Wild Wolf", bank.Body);
+
+            IReadOnlyList<AlertEvent> full = alerts.Update(Snap(t.AddSeconds(5), "Sam", samHunt, bank: new BankInfo(2305, 2305)));
+            Assert.Equal(2, full.Count);
+            Assert.Equal("🛑 Bank is full", full[0].Title);
+            Assert.Equal("bank.full", full[1].Kind);
+            Assert.Equal("warn", full[1].Severity);
+            Assert.Equal("🛑 Bank is full", full[1].Title);
+            Assert.Equal("Sam · Hunting: Wild Wolf", full[1].Body);
+
+            AlertEvent room = Assert.Single(alerts.Update(Snap(t.AddSeconds(10), "Sam", samHunt, bank: new BankInfo(2290, 2305))));
+            Assert.Equal("✅ Bank has room again", room.Title);
+            Assert.Equal("15 slots left of 2,305.\n\nSam · Hunting: Wild Wolf", room.Body);
+        }
+
+        // 9. ranching
+        {
+            Alerts alerts = SettledAlerts(At(2, 50), character: "Sam");
+            DateTimeOffset t = At(2, 51);
+            Assert.Empty(alerts.Update(Snap(t, "Sam", samHunt, ranching: new RanchingInfo(3, true, null))));
+            StepWithoutAlert(alerts, ref t, TimeSpan.FromMinutes(4) + TimeSpan.FromSeconds(55),
+                at => Snap(at, "Sam", samHunt, ranching: new RanchingInfo(3, true, null)));
+            t = t.AddSeconds(5);
+            AlertEvent ranch = Assert.Single(alerts.Update(Snap(t, "Sam", samHunt, ranching: new RanchingInfo(3, true, null))));
+            Assert.Equal("🐄 Ranching needs you", ranch.Title);
+            Assert.Equal("Sam · Hunting: Wild Wolf", ranch.Body);
+
+            AlertEvent ranchRes = Assert.Single(alerts.Update(Snap(t.AddSeconds(5), "Sam", samHunt, ranching: new RanchingInfo(3, false, null))));
+            Assert.Equal("✅ Ranching is fine again", ranchRes.Title);
+            Assert.Equal("Sam · Hunting: Wild Wolf", ranchRes.Body);
+        }
+
+        // 10. death
+        {
+            Alerts alerts = SettledAlerts(At(2, 50), character: "Sam");
+            DateTimeOffset t = At(2, 51);
+            Assert.Empty(alerts.Update(Snap(t, "Sam", samFight, Combat())));
+            AlertEvent lost = Assert.Single(alerts.Died(new Death(t.AddSeconds(2), "Sam", "MelvorBase:Rune_Helmet", 1, "Rune Helmet")));
+            Assert.Equal("💀 You died to Black Knight", lost.Title);
+            Assert.Equal("Lost: 1 Rune Helmet.\n\nSam", lost.Body);
+
+            AlertEvent nothing = Assert.Single(alerts.Died(new Death(t.AddSeconds(3), "Sam")));
+            Assert.Equal("💀 You died to Black Knight", nothing.Title);
+            Assert.Equal("Lost: nothing.\n\nSam", nothing.Body);
+        }
+    }
+
+    [Fact]
+    public void UnknownTimesNamesTargetsSkillsAndNonFiniteHealthAreHandledCleanly()
+    {
+        Alerts alerts = SettledAlerts(Noon, character: "Sam");
+        DateTimeOffset t = Noon.AddSeconds(35);
+
+        // Unknown food time & unknown name -> falls back to id after colon, omits time.
+        AlertEvent food = Assert.Single(alerts.Update(Snap(t, "Sam",
+            new ActionInfo("MelvorBase:Mining", ""),
+            Combat(food: new Supply("MelvorBase:Cooked_Trout", 8, null, null)))));
+        Assert.Equal("🍖 Cooked_Trout running low", food.Title);
+        Assert.Equal("8 left.\n\nSam · Mining", food.Body);
+
+        // Non-finite HP/MaxHp omits Health line on food_out.
+        IReadOnlyList<AlertEvent> foodOut = alerts.Update(Snap(t.AddSeconds(5), "Sam",
+            new ActionInfo("MelvorBase:Mining", ""),
+            new CombatInfo(double.NaN, 420, null, null, null)));
+        Assert.Equal(2, foodOut.Count);
+        Assert.Equal("🛑 No food left", foodOut[1].Title);
+        Assert.Equal("Sam · Mining", foodOut[1].Body);
+
+        // Unknown rune & spell names fall back to id part after colon; Next omitted when > 24h or null.
+        IReadOnlyList<AlertEvent> runesEvs = alerts.Update(Snap(t.AddSeconds(10), "Sam",
+            new ActionInfo("MelvorBase:Combat", "Goblin"),
+            Combat(food: new Supply("MelvorBase:Cooked_Trout", 100, null, "Cooked Trout"),
+                spell: new SpellInfo("MelvorBase:Fire_Blast", [
+                    new RuneSupply("MelvorBase:Fire_Rune", 5, 20, t.AddSeconds(10).AddMinutes(20), null),
+                    new RuneSupply("MelvorBase:Air_Rune", 4, 5000, null, null),
+                ]))));
+        Assert.Equal(2, runesEvs.Count); // food_out resolves + runes opens
+        AlertEvent runes = runesEvs[1];
+        Assert.Equal("🔮 Fire_Rune running low", runes.Title);
+        Assert.Equal("20 left, gone in about 20 minutes (12:20 pm).\n\nSam · Fighting: Goblin", runes.Body);
+
+        IReadOnlyList<AlertEvent> runesOut = alerts.Update(Snap(t.AddSeconds(15), "Sam",
+            new ActionInfo("MelvorBase:Combat", "Goblin"),
+            Combat(food: new Supply("MelvorBase:Cooked_Trout", 100, null, "Cooked Trout"),
+                spell: new SpellInfo("MelvorBase:Fire_Blast", [
+                    new RuneSupply("MelvorBase:Fire_Rune", 5, 3, null, null),
+                ]))));
+        Assert.Equal("🛑 Can't cast Fire_Blast", runesOut[1].Title);
+        Assert.Equal("Not enough Fire_Rune: 3 left, a cast needs 5.\n\nSam · Fighting: Goblin", runesOut[1].Body);
+
+        // Farming: 0 growing omits line, 1 growing with time, unknown time omits "the next".
+        DateTimeOffset ft = t.AddSeconds(20);
+        Assert.Single(alerts.Update(Snap(ft, "Sam", new ActionInfo("MelvorBase:CustomSkill", ""), farming: new FarmingInfo(1, 0, 0, 0, null)))); // resolves runes_out
+        StepWithoutAlert(alerts, ref ft, TimeSpan.FromSeconds(55),
+            at => Snap(at, "Sam", new ActionInfo("MelvorBase:CustomSkill", ""), farming: new FarmingInfo(1, 0, 0, 0, null)));
+        AlertEvent farmZero = Assert.Single(alerts.Update(Snap(ft.AddSeconds(5), "Sam",
+            new ActionInfo("MelvorBase:CustomSkill", ""), farming: new FarmingInfo(1, 0, 0, 0, null))));
+        Assert.Equal("🌱 1 plot is ready", farmZero.Title);
+        Assert.Equal("Sam · CustomSkill", farmZero.Body);
+
+        // Resolve then open with 1 growing + time -> "1 growing, the next in ...", then unknown next time -> "13 growing."
+        Assert.Single(alerts.Update(Snap(ft.AddSeconds(10), "Sam", farming: new FarmingInfo(0, 1, 0, 0, null))));
+        DateTimeOffset ft2 = ft.AddSeconds(15);
+        Assert.Empty(alerts.Update(Snap(ft2, "Sam", farming: new FarmingInfo(1, 1, 0, 0, ft2.AddMinutes(65)))));
+        StepWithoutAlert(alerts, ref ft2, TimeSpan.FromSeconds(55),
+            at => Snap(at, "Sam", farming: new FarmingInfo(1, 1, 0, 0, at.AddMinutes(10))));
+        DateTimeOffset nextAt = ft2.AddSeconds(5).AddMinutes(10);
+        AlertEvent farmOneGrowing = Assert.Single(alerts.Update(Snap(ft2.AddSeconds(5), "Sam", farming: new FarmingInfo(1, 1, 0, 0, nextAt))));
+        Assert.Equal("🌱 1 plot is ready", farmOneGrowing.Title);
+        Assert.Equal($"1 growing, the next in about 10 minutes ({AlertText.Clock(nextAt, ft2.Offset)}).\n\nSam · Woodcutting: Oak", farmOneGrowing.Body);
+
+        Assert.Single(alerts.Update(Snap(ft2.AddSeconds(10), "Sam", farming: new FarmingInfo(0, 13, 0, 0, null))));
+        DateTimeOffset ft3 = ft2.AddSeconds(15);
+        Assert.Empty(alerts.Update(Snap(ft3, "Sam", farming: new FarmingInfo(2, 13, 0, 0, null))));
+        StepWithoutAlert(alerts, ref ft3, TimeSpan.FromSeconds(55),
+            at => Snap(at, "Sam", farming: new FarmingInfo(2, 13, 0, 0, null)));
+        AlertEvent farmUnknownTime = Assert.Single(alerts.Update(Snap(ft3.AddSeconds(5), "Sam", farming: new FarmingInfo(2, 13, 0, 0, null))));
+        Assert.Equal("🌱 2 plots are ready", farmUnknownTime.Title);
+        Assert.Equal("13 growing.\n\nSam · Woodcutting: Oak", farmUnknownTime.Body);
+
+        // wine_out with 0 empty plots leaves out empty line.
+        IReadOnlyList<AlertEvent> wineEvs = alerts.Update(Snap(ft3.AddSeconds(10), "Sam",
+            farming: new FarmingInfo(0, 1, 0, 0, null, [new Supply("MelvorBase:Example_Wine", 0, null, null)])));
+        Assert.Equal(2, wineEvs.Count); // farming resolves + wine_out opens
+        AlertEvent wineOut = wineEvs[1];
+        Assert.Equal("🛑 Out of Example_Wine", wineOut.Title);
+        Assert.Equal("Sam · Woodcutting: Oak", wineOut.Body);
+    }
+
+    [Fact]
+    public void IdleUnknownTargetSkillAndDurationAndGapRules()
+    {
+        // Case 1: Action already running on character's first snapshot -> no duration.
+        var firstSnap = new Alerts("s1");
+        Assert.Empty(firstSnap.Update(Snap(Noon, "Sam", new ActionInfo("MelvorBase:Hunting", "",
+            [new SkillInfo("MelvorBase:Hunting", "Hunting", 81, 0, 100, null, null)]))));
+        Assert.Empty(firstSnap.Update(Snap(Noon.AddSeconds(30), "Sam", new ActionInfo("MelvorBase:Hunting", "",
+            [new SkillInfo("MelvorBase:Hunting", "Hunting", 81, 0, 100, null, null)]))));
+        Assert.Empty(firstSnap.Update(Snap(Noon.AddSeconds(35), "Sam") with { Action = null }));
+        AlertEvent idleLevelOnly = Assert.Single(firstSnap.Update(Snap(Noon.AddSeconds(45), "Sam") with { Action = null }));
+        Assert.Equal("⏸️ Hunting stopped", idleLevelOnly.Title);
+        Assert.Equal("Level 81.\n\nSam", idleLevelOnly.Body);
+
+        // Case 2: Seen starting with unknown skill name and empty target and null skills -> no detail line.
+        Alerts alerts = SettledAlerts(Noon, character: "Sam");
+        DateTimeOffset t = Noon.AddSeconds(35);
+        Assert.Empty(alerts.Update(Snap(t, "Sam") with { Action = null }));
+        Assert.Empty(alerts.Update(Snap(t.AddSeconds(5), "Sam", new ActionInfo("MelvorBase:Firemaking", ""))));
+        Assert.Empty(alerts.Update(Snap(t.AddSeconds(10), "Sam") with { Action = null }));
+        AlertEvent durOnly = Assert.Single(alerts.Update(Snap(t.AddSeconds(20), "Sam") with { Action = null }));
+        Assert.Equal("⏸️ Firemaking stopped", durOnly.Title);
+        Assert.Equal("For less than a minute.\n\nSam", durOnly.Body);
+
+        // Case 3: Target changed across a gap -> no duration (treated as first snapshot after gap).
+        t = t.AddSeconds(25);
+        Assert.Single(alerts.Update(Snap(t, "Sam", new ActionInfo("MelvorBase:Hunting", "Wild Wolf"))));
+        t = t.AddSeconds(40); // gap > 30s with different target
+        Assert.Empty(alerts.Update(Snap(t, "Sam", new ActionInfo("MelvorBase:Hunting", "Polar Bear"))));
+        StepWithoutAlert(alerts, ref t, TimeSpan.FromSeconds(30),
+            at => Snap(at, "Sam", new ActionInfo("MelvorBase:Hunting", "Polar Bear")));
+        Assert.Empty(alerts.Update(Snap(t.AddSeconds(5), "Sam") with { Action = null }));
+        AlertEvent afterGap = Assert.Single(alerts.Update(Snap(t.AddSeconds(15), "Sam") with { Action = null }));
+        Assert.Equal("⏸️ Hunting stopped", afterGap.Title);
+        Assert.Equal("Polar Bear.\n\nSam", afterGap.Body);
+
+        // Case 4: Going idle across a gap still names the skill and target without duration.
+        t = t.AddSeconds(20);
+        Assert.Single(alerts.Update(Snap(t, "Sam", new ActionInfo("MelvorBase:Mining", "Mithril",
+            [new SkillInfo("MelvorBase:Mining", "Mining", 44, 0, 100, null, null)]))));
+        t = t.AddSeconds(40); // gap > 30s straight to idle
+        Assert.Empty(alerts.Update(Snap(t, "Sam") with { Action = null }));
+        StepWithoutAlert(alerts, ref t, TimeSpan.FromSeconds(30), at => Snap(at, "Sam") with { Action = null });
+        AlertEvent idleAcrossGap = Assert.Single(alerts.Update(Snap(t.AddSeconds(10), "Sam") with { Action = null }));
+        Assert.Equal("⏸️ Mining stopped", idleAcrossGap.Title);
+        Assert.Equal("Mithril, level 44.\n\nSam", idleAcrossGap.Body);
+
+        // Case 5: Clock set-back clears start time.
+        t = t.AddSeconds(15);
+        Assert.Single(alerts.Update(Snap(t, "Sam", new ActionInfo("MelvorBase:Woodcutting", "Oak")))); // resolves idle
+        t = t.AddSeconds(-5); // set back
+        Assert.Empty(alerts.Update(Snap(t, "Sam", new ActionInfo("MelvorBase:Woodcutting", "Oak"))));
+        StepWithoutAlert(alerts, ref t, TimeSpan.FromSeconds(30),
+            at => Snap(at, "Sam", new ActionInfo("MelvorBase:Woodcutting", "Oak")));
+        Assert.Empty(alerts.Update(Snap(t.AddSeconds(5), "Sam") with { Action = null }));
+        AlertEvent afterSetBack = Assert.Single(alerts.Update(Snap(t.AddSeconds(15), "Sam") with { Action = null }));
+        Assert.Equal("Oak.\n\nSam", afterSetBack.Body);
+    }
+
+    [Fact]
+    public void AllFivePairsLowThenOutBackAndForthAndClosingFields()
+    {
+        // 1. Low -> Out resolves low first with exact field keys, then opens out; back to low sends nothing; fight ends / restock resolves out.
+        // Food (selected -> deselected uses low alert's item_id and quantity 0!)
+        {
+            Alerts alerts = SettledAlerts();
+            DateTimeOffset t = Noon.AddSeconds(35);
+            Assert.Single(alerts.Update(Snap(t, combat: Combat(food: new Supply("MelvorBase:Trout", 10, t.AddMinutes(20), "Trout")))));
+
+            IReadOnlyList<AlertEvent> evs = alerts.Update(Snap(t.AddSeconds(5), combat: new CombatInfo(100, 100, null, null, null)));
+            Assert.Equal(2, evs.Count);
+            Assert.Equal("melvor-idle-2:Hero:food", evs[0].DedupeKey);
+            Assert.Equal("resolved", evs[0].State);
+            Assert.Equal("🛑 Trout has run out", evs[0].Title);
+            Assert.Equal(["character", "item_id", "quantity", "runs_out_at"], evs[0].Fields.Keys.OrderBy(k => k));
+            Assert.Equal("MelvorBase:Trout", evs[0].Fields["item_id"]);
+            Assert.Equal(0, evs[0].Fields["quantity"]);
+
+            Assert.Equal("melvor-idle-2:Hero:food_out", evs[1].DedupeKey);
+            Assert.Equal("open", evs[1].State);
+            Assert.Equal("combat.food_out", evs[1].Kind);
+
+            // Back to low qty 5 -> nothing opens while food_out is open.
+            Assert.Empty(alerts.Update(Snap(t.AddSeconds(10), combat: Combat(food: new Supply("MelvorBase:Trout", 5, null, "Trout")))));
+
+            // Back to 0 -> no duplicate food_out.
+            Assert.Empty(alerts.Update(Snap(t.AddSeconds(15), combat: Combat(food: new Supply("MelvorBase:Trout", 0, null, "Trout")))));
+
+            // Fight ends while food_out is open -> resolves food_out.
+            AlertEvent ended = Assert.Single(alerts.Update(Snap(t.AddSeconds(20), combat: null)));
+            Assert.Equal("melvor-idle-2:Hero:food_out", ended.DedupeKey);
+            Assert.Equal("✅ The fight has ended", ended.Title);
+        }
+
+        // Ammo (low -> out -> back to low -> restocked; low resolved title/fields use low alert's item_id!)
+        {
+            Alerts alerts = SettledAlerts();
+            DateTimeOffset t = Noon.AddSeconds(35);
+            Assert.Single(alerts.Update(Snap(t, combat: Combat(ammo: new Supply("MelvorBase:Iron_Arrows", 8, t.AddMinutes(20), "Iron Arrows")))));
+
+            IReadOnlyList<AlertEvent> evs = alerts.Update(Snap(t.AddSeconds(5), combat: Combat(ammo: new Supply("MelvorBase:Arrow", 0, null, "Arrows"))));
+            Assert.Equal(2, evs.Count);
+            Assert.Equal("melvor-idle-2:Hero:ammo", evs[0].DedupeKey);
+            Assert.Equal("🛑 Iron Arrows has run out", evs[0].Title);
+            Assert.Equal("MelvorBase:Iron_Arrows", evs[0].Fields["item_id"]);
+            Assert.Equal(0, evs[0].Fields["quantity"]);
+            Assert.Equal("melvor-idle-2:Hero:ammo_out", evs[1].DedupeKey);
+            Assert.Equal("combat.ammo_out", evs[1].Kind);
+
+            // Back to 8 arrows -> low does not open while out is open.
+            Assert.Empty(alerts.Update(Snap(t.AddSeconds(10), combat: Combat(ammo: new Supply("MelvorBase:Iron_Arrows", 8, t.AddMinutes(20), "Iron Arrows")))));
+            // Fight ends while out is open -> resolves ammo_out.
+            AlertEvent ended = Assert.Single(alerts.Update(Snap(t.AddSeconds(15), combat: null)));
+            Assert.Equal("melvor-idle-2:Hero:ammo_out", ended.DedupeKey);
+            Assert.Equal("✅ The fight has ended", ended.Title);
+        }
+
+        // Runes (low -> out -> back to 20m -> uncastable -> fight ends)
+        {
+            Alerts alerts = SettledAlerts();
+            DateTimeOffset t = Noon.AddSeconds(35);
+            SpellInfo LowSpell(DateTimeOffset at) => new("MelvorBase:Fire_Blast", [new RuneSupply("MelvorBase:Fire_Rune", 5, 100, at.AddMinutes(20), "Fire Rune")], "Fire Blast");
+            SpellInfo OutSpell() => new("MelvorBase:Fire_Blast", [new RuneSupply("MelvorBase:Fire_Rune", 5, 3, null, "Fire Rune")], "Fire Blast");
+
+            Assert.Single(alerts.Update(Snap(t, combat: Combat(spell: LowSpell(t)))));
+            IReadOnlyList<AlertEvent> evs = alerts.Update(Snap(t.AddSeconds(5), combat: Combat(spell: OutSpell())));
+            Assert.Equal(2, evs.Count);
+            Assert.Equal("melvor-idle-2:Hero:runes", evs[0].DedupeKey);
+            Assert.Equal("🛑 Fire Rune has run out", evs[0].Title);
+            Assert.Equal(["character", "item_id", "quantity", "runs_out_at", "spell_id"], evs[0].Fields.Keys.OrderBy(k => k));
+            Assert.Equal("MelvorBase:Fire_Rune", evs[0].Fields["item_id"]);
+            Assert.Equal(3, evs[0].Fields["quantity"]);
+            Assert.Equal("melvor-idle-2:Hero:runes_out", evs[1].DedupeKey);
+
+            Assert.Empty(alerts.Update(Snap(t.AddSeconds(10), combat: Combat(spell: LowSpell(t.AddSeconds(10))))));
+            Assert.Empty(alerts.Update(Snap(t.AddSeconds(15), combat: Combat(spell: OutSpell()))));
+            AlertEvent ended = Assert.Single(alerts.Update(Snap(t.AddSeconds(20), combat: null)));
+            Assert.Equal("melvor-idle-2:Hero:runes_out", ended.DedupeKey);
+            Assert.Equal("✅ The fight has ended", ended.Title);
+        }
+
+        // Wine & Bank: low -> out -> back to low -> restock
+        {
+            Alerts alerts = SettledAlerts();
+            DateTimeOffset t = Noon.AddSeconds(35);
+            Assert.Equal(2, alerts.Update(Snap(t,
+                farming: new FarmingInfo(0, 1, 0, 0, null, [new Supply("w", 10, t.AddHours(10), "Wine")]),
+                bank: new BankInfo(95, 100))).Count);
+
+            IReadOnlyList<AlertEvent> evs = alerts.Update(Snap(t.AddSeconds(5),
+                farming: new FarmingInfo(0, 0, 0, 1, null, [new Supply("w", 0, t.AddSeconds(5), "Wine")]),
+                bank: new BankInfo(100, 100)));
+            Assert.Equal(4, evs.Count);
+            Assert.Equal("🛑 Wine has run out", evs[0].Title);
+            Assert.Equal("melvor-idle-2:Hero:wine_out", evs[1].DedupeKey);
+            Assert.Equal("🛑 Bank is full", evs[2].Title);
+            Assert.Equal("melvor-idle-2:Hero:bank_full", evs[3].DedupeKey);
+
+            // Back to low (wine 10h, bank 3 free) -> nothing opens while out is open.
+            Assert.Empty(alerts.Update(Snap(t.AddSeconds(10),
+                farming: new FarmingInfo(0, 1, 0, 0, null, [new Supply("w", 10, t.AddSeconds(10).AddHours(10), "Wine")]),
+                bank: new BankInfo(97, 100))));
+
+            // Restocked -> resolves out alerts.
+            IReadOnlyList<AlertEvent> resolved = alerts.Update(Snap(t.AddSeconds(15),
+                farming: new FarmingInfo(0, 1, 0, 0, null, [new Supply("w", 500, t.AddSeconds(15).AddHours(20), "Wine")]),
+                bank: new BankInfo(90, 100)));
+            Assert.Equal(2, resolved.Count);
+            Assert.Equal(["melvor-idle-2:Hero:wine_out", "melvor-idle-2:Hero:bank_full"], resolved.Select(e => e.DedupeKey));
+        }
+
+        // 2. Closing character while all five *_out alerts are open asserts exact field keys for each!
+        {
+            Alerts alerts = SettledAlerts();
+            DateTimeOffset t = Noon.AddSeconds(35);
+            IReadOnlyList<AlertEvent> opened = alerts.Update(Snap(t,
+                combat: new CombatInfo(10, 100, null, new Supply("a", 0), new SpellInfo("s", [new RuneSupply("r", 4, 0)])),
+                farming: new FarmingInfo(0, 0, 0, 1, null, [new Supply("w", 0, null)]),
+                bank: new BankInfo(100, 100)));
+            Assert.Equal(5, opened.Count);
+
+            IReadOnlyList<AlertEvent> closed = alerts.Closed(t.AddSeconds(5));
+            Assert.Equal(5, closed.Count);
+            Assert.Equal(
+                ["melvor-idle-2:Hero:food_out", "melvor-idle-2:Hero:ammo_out", "melvor-idle-2:Hero:runes_out", "melvor-idle-2:Hero:wine_out", "melvor-idle-2:Hero:bank_full"],
+                closed.Select(e => e.DedupeKey));
+            Assert.All(closed, e =>
+            {
+                Assert.Equal("✅ Character closed", e.Title);
+                Assert.Equal("Hero", e.Body);
+            });
+            Assert.Equal(["character", "item_id", "quantity", "runs_out_at"], closed[0].Fields.Keys.OrderBy(k => k));
+            Assert.Equal(["character", "item_id", "quantity", "runs_out_at"], closed[1].Fields.Keys.OrderBy(k => k));
+            Assert.Equal(["character", "item_id", "quantity", "runs_out_at", "spell_id"], closed[2].Fields.Keys.OrderBy(k => k));
+            Assert.Equal(["character", "item_id", "quantity", "runs_out_at"], closed[3].Fields.Keys.OrderBy(k => k));
+            Assert.Equal(["character", "free", "max", "used"], closed[4].Fields.Keys.OrderBy(k => k));
+        }
+
+        // 3. Gap and settling while *_out is open keeps *_out open and resolves after settling.
+        {
+            Alerts alerts = SettledAlerts();
+            DateTimeOffset t = Noon.AddSeconds(35);
+            Assert.Single(alerts.Update(Snap(t, bank: new BankInfo(100, 100))));
+            t = t.AddSeconds(40); // gap
+            Assert.Empty(alerts.Update(Snap(t, bank: new BankInfo(80, 100))));
+            Assert.Empty(alerts.Update(Snap(t.AddSeconds(29), bank: new BankInfo(80, 100))));
+            AlertEvent resolved = Assert.Single(alerts.Update(Snap(t.AddSeconds(30), bank: new BankInfo(80, 100))));
+            Assert.Equal("melvor-idle-2:Hero:bank_full", resolved.DedupeKey);
+            Assert.Equal("resolved", resolved.State);
+        }
+    }
+
+    [Fact]
+    public void SwitchingFoodOrAmmoDiffersBetweenLowAndOut()
+    {
+        Alerts alerts = SettledAlerts();
+        DateTimeOffset t = Noon.AddSeconds(35);
+
+        // Low food switched to another food -> "no longer used"
+        Assert.Single(alerts.Update(Snap(t, combat: Combat(food: new Supply("MelvorBase:Shrimp", 8, null, "Shrimps")))));
+        AlertEvent lowSwitched = Assert.Single(alerts.Update(Snap(t.AddSeconds(5),
+            combat: Combat(food: new Supply("MelvorBase:Shark", 50, null, "Sharks")))));
+        Assert.Equal("✅ Shrimps is no longer used", lowSwitched.Title);
+        Assert.Equal("Hero · Woodcutting: Oak", lowSwitched.Body);
+
+        // Out food (none selected) switched to Shark -> "restocked"
+        Assert.Single(alerts.Update(Snap(t.AddSeconds(10), combat: new CombatInfo(100, 100, null, null, null))));
+        AlertEvent outSelected = Assert.Single(alerts.Update(Snap(t.AddSeconds(15),
+            combat: Combat(food: new Supply("MelvorBase:Shark", 50, null, "Sharks")))));
+        Assert.Equal("✅ Sharks restocked", outSelected.Title);
+        Assert.Equal("50 left.\n\nHero · Woodcutting: Oak", outSelected.Body);
+
+        // Low ammo switched to another ammo -> "no longer used"
+        Assert.Single(alerts.Update(Snap(t.AddSeconds(20), combat: Combat(ammo: new Supply("MelvorBase:Bronze_Arrows", 8, null, "Bronze Arrows")))));
+        AlertEvent lowAmmoSwitched = Assert.Single(alerts.Update(Snap(t.AddSeconds(25),
+            combat: Combat(ammo: new Supply("MelvorBase:Iron_Arrows", 50, null, "Iron Arrows")))));
+        Assert.Equal("✅ Bronze Arrows is no longer used", lowAmmoSwitched.Title);
+
+        // Out ammo (ammo type id) switched to Iron Arrows -> "restocked"
+        Assert.Single(alerts.Update(Snap(t.AddSeconds(30), combat: Combat(ammo: new Supply("MelvorBase:Arrows", 0, null, "Arrows")))));
+        AlertEvent outAmmoRestocked = Assert.Single(alerts.Update(Snap(t.AddSeconds(35),
+            combat: Combat(ammo: new Supply("MelvorBase:Iron_Arrows", 50, null, "Iron Arrows")))));
+        Assert.Equal("✅ Iron Arrows restocked", outAmmoRestocked.Title);
+        Assert.Equal("50 left.\n\nHero · Woodcutting: Oak", outAmmoRestocked.Body);
+    }
+
+    [Fact]
+    public void SupplyMultipleLowItemsAndCurrencyInFight()
+    {
+        // More than 5 supplies within opening limit (including unarmed ones): caps at 5, soonest first, no Next, kind stays activity.supply_low.
+        Alerts alerts = SettledAlerts(Noon, character: "Sam");
+        DateTimeOffset t = Noon.AddSeconds(35);
+
+        Snapshot Make(DateTimeOffset at, params UsedSupply[] supplies) =>
+            Snap(at, "Sam", new ActionInfo("MelvorBase:Smithing", "Bronze Platebody",
+                [new SkillInfo("MelvorBase:Smithing", "Smithing", 30, 0, 100, null, null)], supplies));
+
+        Assert.Empty(alerts.Update(Make(t, Trap(500, t.AddMinutes(60), "MelvorBase:Coal", "Coal"))));
+        StepWithoutAlert(alerts, ref t, TimeSpan.FromMinutes(5), at => Make(at, Trap(500, at.AddMinutes(60), "MelvorBase:Coal", "Coal")));
+
+        t = t.AddSeconds(5);
+        AlertEvent multi = Assert.Single(alerts.Update(Make(t,
+            Trap(10, t.AddMinutes(29), "MelvorBase:Item6", "Item 6"),
+            Trap(20, t.AddMinutes(25), "MelvorBase:Item5", "Item 5"),
+            Trap(30, t.AddMinutes(22), "MelvorBase:Item4", "Item 4"),
+            Trap(40, t.AddMinutes(20), "MelvorBase:Item3", "Item 3"),
+            Trap(96, t.AddMinutes(19), "MelvorBase:Bronze_Bar", "Bronze Bar"),
+            Trap(50, t.AddMinutes(10), "MelvorBase:Coal", "Coal"))));
+        Assert.Equal("activity.supply_low", multi.Kind);
+        Assert.Equal("📦 6 supplies running low", multi.Title);
+        string[] lines = multi.Body!.Split('\n');
+        Assert.Equal(7, lines.Length); // 5 items + blank line + last line
+        Assert.StartsWith("Coal: 50 left, about 10 minutes", lines[0]);
+        Assert.StartsWith("Bronze Bar: 96 left, about 19 minutes", lines[1]);
+        Assert.StartsWith("Item 3: 40 left, about 20 minutes", lines[2]);
+        Assert.StartsWith("Item 4: 30 left, about 22 minutes", lines[3]);
+        Assert.StartsWith("Item 5: 20 left, about 25 minutes", lines[4]);
+        Assert.Equal("", lines[5]);
+        Assert.Equal("Sam · Smithing: Bronze Platebody", lines[6]);
+        Assert.DoesNotContain("Item 6", multi.Body);
+        Assert.DoesNotContain("Next:", multi.Body);
+
+        // Currency in a fight uses 🙏 emoji when 1 supply is low.
+        Alerts fightAlerts = SettledAlerts(Noon, character: "Sam");
+        DateTimeOffset ft = Noon.AddSeconds(35);
+        Snapshot FightPrayer(DateTimeOffset at, DateTimeOffset runsOut) =>
+            Snap(at, "Sam", new ActionInfo("MelvorBase:Combat", "Black Knight", null,
+                [new UsedSupply("MelvorBase:Prayer", "Prayer Points", "currency", 212, runsOut)]), Combat());
+
+        Assert.Empty(fightAlerts.Update(FightPrayer(ft, ft.AddMinutes(60))));
+        StepWithoutAlert(fightAlerts, ref ft, TimeSpan.FromMinutes(5), at => FightPrayer(at, at.AddMinutes(60)));
+        ft = ft.AddSeconds(5);
+        AlertEvent prayer = Assert.Single(fightAlerts.Update(FightPrayer(ft, ft.AddMinutes(28))));
+        Assert.Equal("🙏 Prayer Points running low", prayer.Title);
+    }
+
+    [Fact]
+    public void DeathDuringSettlingAndAfterGapUsesLastSnapshotEnemy()
+    {
+        var alerts = new Alerts("s1");
+
+        // During first 30 seconds settling:
+        Assert.Empty(alerts.Update(Snap(Noon, "Sam", new ActionInfo("MelvorBase:Combat", "Black Knight"), Combat())));
+        AlertEvent duringSettle = Assert.Single(alerts.Died(new Death(Noon.AddSeconds(10), "Sam")));
+        Assert.Equal("💀 You died to Black Knight", duringSettle.Title);
+
+        // Settle, then gap > 30s with a new enemy, death while re-settling after gap:
+        Assert.Empty(alerts.Update(Snap(Noon.AddSeconds(30), "Sam", new ActionInfo("MelvorBase:Combat", "Black Knight"), Combat())));
+        DateTimeOffset afterGap = Noon.AddSeconds(70);
+        Assert.Empty(alerts.Update(Snap(afterGap, "Sam", new ActionInfo("MelvorBase:Combat", "Malcs"), Combat())));
+        AlertEvent afterGapDeath = Assert.Single(alerts.Died(new Death(afterGap.AddSeconds(5), "Sam")));
+        Assert.Equal("💀 You died to Malcs", afterGapDeath.Title);
+
+        // Death for another character does not use Sam's enemy.
+        AlertEvent otherChar = Assert.Single(alerts.Died(new Death(afterGap.AddSeconds(6), "Bob")));
+        Assert.Equal("💀 You died in a fight", otherChar.Title);
+        Assert.Equal("Lost: nothing.\n\nBob", otherChar.Body);
     }
 }
