@@ -163,3 +163,39 @@ fn each_players_fresh_time() {
         assert_eq!((kept.data, kept.fresh_at), (Value::Null, None));
     }
 }
+
+#[test]
+fn what_was_last_done_is_kept() {
+    let (mut players, owner, alice) = players();
+    let kept = |players: &Players, player| {
+        let last = players.snapshot(player).unwrap().last.unwrap();
+        (
+            last.seen_at,
+            last.character.unwrap(),
+            last.activity.unwrap(),
+        )
+    };
+    let data = |taken_at: &str, target: &str| {
+        let mut data = snapshot(taken_at);
+        data["action"] = json!({ "target": target });
+        data
+    };
+    for player in [owner, alice] {
+        let old = players.hello(player, at(0));
+        snap(&mut players, old, 1, data("t1", "Wolf"));
+        let first = (at(1), "ExampleCharacter".to_owned(), "Wolf".to_owned());
+        assert_eq!(kept(&players, player), first);
+        // Sent again, then null, then without a `taken_at`.
+        snap(&mut players, old, 5, data("t1", "Wolf"));
+        assert_eq!(kept(&players, player), first);
+        snap(&mut players, old, 6, Value::Null);
+        assert_eq!(kept(&players, player), first);
+        let nonsense = json!({ "character": "Other", "action": null });
+        assert!(players.on_snapshot(old, at(7), nonsense).is_none());
+        assert_eq!(kept(&players, player), first);
+
+        players.hello(player, at(8));
+        snap(&mut players, old, 9, data("t2", "Bear"));
+        assert_eq!(kept(&players, player), first);
+    }
+}

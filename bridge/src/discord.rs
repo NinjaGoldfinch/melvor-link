@@ -15,7 +15,7 @@
 
 use crate::players::{Players, Roster};
 use crate::settings::Discord;
-use crate::status;
+use crate::status::{self, Embed};
 use axum::http::{HeaderMap, HeaderValue, StatusCode};
 use ed25519_dalek::Signature;
 use serde::Deserialize;
@@ -146,21 +146,26 @@ fn command(
         .find(|(user, _)| *user == id)
         .and_then(|(_, name)| roster.by_name(name));
     let Some(player) = player else {
-        return reply(NOT_SET_UP, UNKNOWN_USER);
+        let embed = Embed {
+            description: Some(NOT_SET_UP.to_owned()),
+            ..Embed::default()
+        };
+        return reply(embed, UNKNOWN_USER);
     };
     let newest = players.snapshot(player);
-    let text = status::text(newest.as_ref(), players.is_connected(player), now);
-    reply(&text, ANSWERED)
+    let connected = players.is_connected(player);
+    let embed = status::embed(newest.as_ref(), connected, players.started(), now);
+    reply(embed, ANSWERED)
 }
 
 /// Every answer to a command is made here: only the one who typed it sees it, and it mentions nobody.
-fn reply(text: &str, line: &'static str) -> Answer {
+fn reply(embed: Embed, line: &'static str) -> Answer {
     let body = json!({
         "type": 4,
         "data": {
             "flags": ONLY_THE_ASKER,
             "allowed_mentions": { "parse": [] },
-            "embeds": [{ "description": text }],
+            "embeds": [embed],
         },
     });
     Answer {

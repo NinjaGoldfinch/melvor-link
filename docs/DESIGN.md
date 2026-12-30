@@ -144,14 +144,14 @@ The owner is the player of `MELVOR_BRIDGE_TOKEN`, named `owner`. The others are 
 - **Agreed:** other players' alerts go nowhere for now. Only the owner's reach `ninja-notify`.
 - **Proposed:** the token in `hello` decides whose connection it is. The message and the mod are as for one player. The token is compared with every player's in constant time, without stopping at a match. A token of another length is answered early.
 - **Proposed:** each player has their own state, current connection and newest snapshot. A good `hello` replaces only the same player's older connection, and nothing a connection sends reads or changes anything of another player's.
-- **Proposed:** of another player only the newest snapshot and when a fresh one last came are kept. Their `event` messages are dropped without a log line. Nothing of theirs enters the queue: no alert, no `game.gone` and no resolving.
+- **Proposed:** of another player only the newest snapshot, when a fresh one last came, and what is kept for a closed game ([Status in Discord](#status-in-discord)) are kept. Their `event` messages are dropped without a log line. Nothing of theirs enters the queue: no alert, no `game.gone` and no resolving.
 - **Proposed:** the limits before `hello` are shared. The log lines about a player's connection and messages start with the player's name.
 
 What is said below under "What it sends to the hub" and "The same alert, and a game that goes" is about the owner's mod only, except what fresh means.
 
 ### Connections
 
-- The WebSocket is at `/`. `GET /healthz` answers JSON, `{"ok":true,"version":"0.2.0"}`, with the bridge's version. With the Discord settings there is also `POST /discord` ([Status in Discord](#status-in-discord)), the only thing over HTTP that shows anything of a snapshot, and only in an answer to a request that Discord signed. There is no other route.
+- The WebSocket is at `/`. `GET /healthz` answers JSON, `{"ok":true,"version":"0.3.0"}`, with the bridge's version. With the Discord settings there is also `POST /discord` ([Status in Discord](#status-in-discord)), the only thing over HTTP that shows anything of a snapshot, and only in an answer to a request that Discord signed. There is no other route.
 - An `Origin` header gets 403. 16 connections may be without a good `hello`; the next gets 503.
 - The HTTP part has 10 seconds, at most 16 KB of headers and no keep-alive, and at most 64 connections are in it. More wait in the system's queue.
 - The `hello` (`v` 1, text, at most 4 KB) must come within 10 seconds of the upgrade. Anything else, or too slow, is closed with 1002; a wrong token with 1008; a replaced mod of the same player with 1000; a player with too many connections with 1013; a stopping bridge with 1001. After a close the bridge reads and drops for at most 5 seconds.
@@ -176,28 +176,75 @@ The request, in this order:
 2. The signature is checked over the raw bytes with `verify_strict`, before anything of the body is parsed. A header that is missing, given twice or malformed, or a signature that does not fit, gets 401 with an empty body.
 3. A ping gets its answer. For a command the user id picks the player: `member.user` when there is a `member`, else `user`. A user who is no player gets "You are not set up to use this command.", which says nothing of any game or player. Broken JSON, another type or a command without a user gets 400.
 
-Every answer to a command has `flags` 64, `allowed_mentions` `{"parse":[]}` and one embed with only a `description`. An embed, because ten skills with escaped names can pass the 2,000 characters of plain text; an embed's description takes 4,096. Whole lines are left out from the end if it would be longer.
+Every answer to a command has `flags` 64, `allowed_mentions` `{"parse":[]}` and one embed. An embed, because ten skills with escaped names can pass the 2,000 characters of plain text; an embed's description takes 4,096. The sentence for a user who is no player is a plain `description` and nothing else.
 
 The route takes none of the 16 places for a `hello` and changes nothing. Nothing of a body is kept or logged: it holds an interaction token, a secret for 15 minutes, and the user's id and name. At most once a minute each: "Answered a status request.", "Refused a status request from someone unknown." and "Refused a request to /discord with a wrong signature.". Another method gets 405. Without the Discord settings the path gets 404.
 
-What it shows, each line left out when the snapshot has nothing for it:
+#### The layout
 
-- The character, then the target, or that nothing is running when `action` is null.
-- Each of `action.skills` in order, at most 10, then how many more: name, level, percent to the next level (rounded down), XP an hour and when the next level comes. At the level cap only the level and the rate.
-- In a fight: health (rounded down), food and ammo with the quantity and when each runs out, and the rune that runs out first.
-- Farming: ready, growing, empty and the next one ready. A plot giving its bonus is in none of them. Ranching: only when it needs attention. Bank: used of the maximum.
-- How old the snapshot is, in words.
+**Agreed** (the owner, 2026-12-31). The embed has no fields, which are laid out differently on a phone. A skill and a fight:
+
+```
+NinjaGoldfinch                                    author
+🏹 Hunting: Wild Wolf                             title
+**Level 81** ▰▰▰▰▰▰▰▱▱▱ 75%                        description
+25,455 XP an hour, level 82 <t:…:R>
+
+🪤 Reinforced Snare: 637 left, runs out <t:…:R>
+🌱 Farm: 17 growing, 9 empty, next ready <t:…:R>
+🎒 Bank: 221 of 2,305
+```
+
+```
+⚔️ Fighting: Black Knight                         title
+❤️ Health: 310 of 420                             description
+
+**Magic 72** ▰▰▰▰▱▱▱▱▱▱ 41%
+18,200 XP an hour, level 73 <t:…:R>
+**Hitpoints 70** ▰▰▰▰▰▰▱▱▱▱ 66%
+6,060 XP an hour, level 71 <t:…:R>
+
+**Runs out first**
+⚠️ Fire Rune: 1,150 left, <t:…:R>
+🍖 Cooked Trout: 212 left, <t:…:R>
+🔮 Air Rune: 9,400 left, <t:…:R>
+🙏 Prayer Points: 5,300 left, <t:…:R>
+
+🌱 Farm: **4 ready**, 13 growing
+🎒 Bank: 221 of 2,305
+```
+
+- `author.name` is the character. `footer.text` is `Last update from the game`, and `timestamp` is the wall-clock time of the last fresh snapshot (the start's plus the bridge's clock), which Discord shows in the reader's time zone. Both are left out when there was none, or when the time is past the year 9999.
+- Title: an emoji, the skill, a colon and the target. The skill is the `name` of the entry in `action.skills` whose `id` is `action.skill_id`, else the id's part after the colon; `MelvorBase:Combat` is always `Fighting`. Without a target only the skill, without a skill only the target. With `action` null: `⏸️ Nothing is running`.
+- The emoji is found by `skill_id`, all with the prefix `MelvorBase:`: Combat ⚔️, Hunting 🏹, Woodcutting 🪓, Fishing 🎣, Firemaking 🔥, Cooking 🍳, Mining ⛏️, Smithing 🔨, Thieving 🦹, Fletching 🪶, Crafting 🧵, Runecrafting 🔮, Herblore 🧪, Agility 🏃, Astrology ✨, Beastcrafting 🐾. Any other gets 🎮. The ids other than `MelvorBase:Combat`, and a currency in a fight being Prayer Points (🙏), come from the owner's task text and were neither read in the game's code nor seen in the game.
+- Skills: at most 10, in the order given, then how many more. With one skill in the list and its id equal to `skill_id`, the line starts `**Level 81**`, else `**<name> <level>**`. The bar has 10 cells, as many full as there are whole tens in the percent, which is rounded down. The second line has the rate and when the next level comes, and is left out when it has neither. At the level cap there is no bar and no next level.
+- Supplies: `action.supplies`, and in a fight (`combat` is not null) food, ammo and every rune of the spell. Soonest first, those without a time last and shown without one. An id is shown once, at its soonest. At most 6, then `and N more`. The heading `**Runs out first**` stands only in a fight, and outside one the lines say `runs out`. A supply shows its `name`, else the id's part after the colon.
+- A supply's emoji: food 🍖, ammo 🏹, runes 🔮; from `action.supplies` 🪤 while hunting (every entry), 🙏 for a currency in a fight, 🪙 for another currency, 📦 for the rest. ⚠️ takes its place when none is left or it runs out within 30 minutes of the bridge's clock. That compares the PC's time with the server's.
+- Farm: `ready` in bold, `growing` and `empty`, each only when above 0, then the next ready one; no line when there is nothing to say. A plot giving its bonus is in none of them. Ranching: `🐄 Ranch: needs attention`, only then. Bank: used of the maximum, with ⚠️ in place of 🎒 when 5 or fewer slots are free.
+- In a fight, health (rounded down), the skills, the supplies, and farm, ranch and bank are parts of their own. Outside one the supplies stand with farm, ranch and bank. An empty line stands between parts and never at the start, at the end or twice in a row.
+- Colour: grey (0x80848E) when the game is closed or there is no news, or nothing has come since the start; else orange (0xF0A020) when any ⚠️ is shown; else green (0x3BA55D), also with no character open.
+- A snapshot of which no author, title or description can be made gets the description "The game sent nothing that can be shown.".
+
+No news and a closed game:
+
+- Connected, but the last fresh snapshot is over 30 seconds old, or not connected for up to 2 minutes: the layout above in grey, with "No news from the game for …. This is the last it sent." as its first part. No supply gets ⚠️; a nearly full bank still does.
+- No connection, and the last snapshot null or no fresh one for over 2 minutes: the title `💤 The game is closed`, then `Last seen <t:…:R>` and `Last activity: Hunting, Wild Wolf, level 81`. The 2 minutes count from the last fresh snapshot, and are there because the mod pauses up to 60 seconds between attempts. The bridge cannot tell a closed game from a PC without internet.
+- Connected and the snapshot null: the title `💤 No character is open`, with the same two lines.
+- Nothing since the bridge started: "Nothing has come from the game since the bridge started.", with no author, title or footer.
+- For these each player's newest state keeps, from the last snapshot that was not null, only when a fresh one came, the character, and the skill, target and level as they are shown (or `nothing running`), cleaned and cut before they are kept. A null snapshot does not remove them. The level is that of the entry whose id is `skill_id`, and is left out without one. It stays in memory, and a player's is never shown to another.
 
 Rules:
 
-- A time is shown as `<t:SECONDS:R>`, which each viewer's app counts down itself. The mod's times have an offset: the local part is read with `humantime` as if it were `Z`, and the offset is taken off. A time that cannot be read is left out.
-- The age is by the bridge's clock, since the last fresh snapshot arrived, so the old one a mod sends again after reconnecting does not start it again. When it is over 30 seconds, or the mod is not connected, the first line says that there is no news, with the age.
-- A null snapshot: "The game is running, but no character is open." when connected, else "The game is not connected.". No snapshot since the start is said as such.
-- Ids are shown without the part up to the colon.
-- Text of the snapshot is untrusted. Line breaks, control characters and the characters that turn the direction of text are taken out, it is cut to 50 characters, and every ASCII punctuation character but the apostrophe and the comma gets a backslash.
-- A value that is missing, of the wrong type, below 0 or over 999,999,999,999,999 leaves out its part. It can never cause a panic.
+- A time in the text is shown as `<t:SECONDS:R>`, which each viewer's app counts down itself. The mod's times have an offset: the local part is read with `humantime` as if it were `Z`, and the offset is taken off. A time that cannot be read is left out.
+- Age is by the bridge's clock, since the last fresh snapshot arrived, so the old one a mod sends again after reconnecting does not start it again.
+- Ids are compared and, where shown, shown without the part up to the colon.
+- Text of the snapshot is untrusted. Line breaks, control characters and the characters that turn the direction of text are taken out, and it is cut to 50 characters. Every ASCII punctuation character but the apostrophe and the comma gets a backslash, except in `author.name`.
+- A value that is missing, of the wrong type, below 0 or over 999,999,999,999,999 leaves out its part, and so does a next level that would pass that limit. It can never cause a panic.
+- The description is at most 4,096 UTF-16 units, with whole lines left out from the end.
 
-Assumed, not read: that Discord shows no backslash before any escaped character, and that somebody who has embeds turned off, or lacks a permission for them in a server, may see an empty answer.
+Read in discord/discord-api-docs on 2026-12-31: an embed takes 256 characters in `title`, 4,096 in `description`, 2,048 in `footer.text`, 256 in `author.name` and 6,000 in all of them together; leading and trailing whitespace is trimmed and not counted; `timestamp` is an ISO 8601 time.
+
+Assumed, not read: which unit a "character" of those limits is (the bridge counts UTF-16 units), that the author's name shows no formatting, that a title shows no backslash before an escaped character, that Discord shows none before any escaped character elsewhere, and that somebody who has embeds turned off, or lacks a permission for them in a server, may see an empty answer.
 
 ### What it sends to the hub
 
@@ -246,7 +293,9 @@ Read in `ninja-notify`'s code (commit 5bbcad2), not assumed:
 - A signed request can be sent again by whoever holds it, which only Discord and Cloudflare do. It gives the status and changes nothing. The bridge does not check the age of the timestamp.
 - Cloudflare and Discord can read the status.
 - Somebody who fills the 64 places of the HTTP part can delay the answer to `/status` past Discord's 3 seconds.
-- After a restart there is no status until the mod reconnects.
+- After a restart there is no status until the mod reconnects, and the kept last activity is lost.
+- A name of only characters that Discord takes as empty can make Discord refuse that player's own answer.
+- The ⚠️ and the orange colour follow the PC's clock, so a player can turn their own on or off.
 - One status can take about 9 MB for a moment, to copy or parse a snapshot. The bridge has one thread, so two do not overlap.
 - Anybody can make the bridge check a signature, without any token. One check takes about 0.05 ms for an empty body and 0.11 ms for 32 KB on one core (tried on the build machine, 2026-12-31), and the bridge has one thread.
 - The Discord application is public, so any user who has its link can add it and send signed commands. Each gets the fixed sentence, costs one check and reads no player's state.

@@ -83,9 +83,15 @@ pub fn command(user: &str, in_server: bool) -> Value {
     command
 }
 
-/// The text of an answer to a command. Every test reads one through here, so each is checked to be seen by
-/// the asker alone and to mention nobody.
+/// The description of an answer to a command, or nothing when it has none.
 pub fn answer_text(body: &str) -> String {
+    let embed = answer_embed(body);
+    embed["description"].as_str().unwrap_or_default().to_owned()
+}
+
+/// The embed of an answer to a command. Every test reads one through here, so each is checked to be seen by
+/// the asker alone, to mention nobody and to hold nothing that could be an address.
+pub fn answer_embed(body: &str) -> Value {
     let answer: Value = serde_json::from_str(body).unwrap();
     assert_eq!(answer["type"], 4);
     let data = answer["data"].as_object().unwrap();
@@ -94,9 +100,46 @@ pub fn answer_text(body: &str) -> String {
     assert!(!data.contains_key("content"));
     let embeds = data["embeds"].as_array().unwrap();
     assert_eq!(embeds.len(), 1);
-    let embed = embeds[0].as_object().unwrap();
-    assert_eq!(embed.keys().collect::<Vec<_>>(), ["description"]);
-    embed["description"].as_str().unwrap().to_owned()
+    check_embed(&embeds[0]);
+    embeds[0].clone()
+}
+
+/// The keys, the colours and Discord's limits, counted in UTF-16 units.
+pub fn check_embed(embed: &Value) {
+    const KEYS: [&str; 6] = [
+        "author",
+        "color",
+        "description",
+        "footer",
+        "timestamp",
+        "title",
+    ];
+    for key in embed.as_object().unwrap().keys() {
+        assert!(KEYS.contains(&key.as_str()), "{key}");
+    }
+    let only = |key: &str, inner: &str| {
+        embed.get(key).map(|value| {
+            let value = value.as_object().unwrap();
+            assert_eq!(value.keys().collect::<Vec<_>>(), [inner]);
+            &value[inner]
+        })
+    };
+    if let Some(color) = embed.get("color") {
+        assert!([0x80848E, 0xF0A020, 0x3BA55D].contains(&color.as_u64().unwrap()));
+    }
+    let length = |text: Option<&Value>, limit: usize| {
+        text.map_or(0, |text| {
+            let length = text.as_str().unwrap().encode_utf16().count();
+            assert!((1..=limit).contains(&length), "{length}: {text}");
+            length
+        })
+    };
+    let all = length(only("author", "name"), 256)
+        + length(embed.get("title"), 256)
+        + length(embed.get("description"), 4096)
+        + length(only("footer", "text"), 2048);
+    assert!(all <= 6000, "{all}");
+    length(embed.get("timestamp"), 64);
 }
 
 /// Texts of one player's snapshot that no other's holds. `who` is letters only.
