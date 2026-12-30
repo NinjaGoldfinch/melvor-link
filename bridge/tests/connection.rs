@@ -3,13 +3,18 @@
 
 mod common;
 
-use common::{CHARACTER, MOD_TOKEN, NOTIFY_TOKEN, alert, example, snapshot};
+use common::{
+    ALICE_ID, ALICE_TOKEN, BOB_TOKEN, CHARACTER, INTERACTION_TOKEN, MOD_TOKEN, NICK, NOTIFY_TOKEN,
+    OWNER_ID, SIGNED_AT, USER_NAME, alert, answer_text, command, example, marked_snapshot, markers,
+    sign, signing_key, snapshot,
+};
 use futures_util::{SinkExt, StreamExt};
 use melvor_bridge::Token;
 use melvor_bridge::hub::Hub;
 use melvor_bridge::log::Log;
 use melvor_bridge::queue::Answer;
 use melvor_bridge::server::{Bridge, Tasks};
+use melvor_bridge::settings::{Discord, PlayerToken};
 use serde_json::{Value, json};
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
@@ -73,26 +78,68 @@ impl Drop for Rig {
             MOD_TOKEN,
             NOTIFY_TOKEN,
             WRONG_TOKEN,
+            ALICE_TOKEN,
+            BOB_TOKEN,
             CHARACTER,
             "ExampleFood",
             "nonsense",
-        ] {
-            assert!(!lines.contains(secret), "{secret} is in the log:\n{lines}");
+            OWNER_ID,
+            ALICE_ID,
+            UNKNOWN_ID,
+            INTERACTION_TOKEN,
+            USER_NAME,
+            NICK,
+        ]
+        .into_iter()
+        .map(str::to_owned)
+        .chain(markers("Owner"))
+        .chain(markers("Alice"))
+        {
+            assert!(!lines.contains(&secret), "{secret} is in the log:\n{lines}");
         }
         for (_, event) in self.hub.posts.lock().unwrap().iter() {
             let event = event.to_string();
-            assert!(!event.contains(MOD_TOKEN) && !event.contains(NOTIFY_TOKEN));
+            for token in [MOD_TOKEN, NOTIFY_TOKEN, ALICE_TOKEN, BOB_TOKEN] {
+                assert!(!event.contains(token));
+            }
         }
     }
 }
 
 impl Rig {
+    /// With the owner alone.
     fn new() -> Rig {
+        Rig::with(&[])
+    }
+
+    /// With other players, as names and tokens.
+    fn with(players: &[(&str, &str)]) -> Rig {
+        Rig::build(players, None)
+    }
+
+    /// With `/discord` on, for the owner and alice.
+    fn with_discord() -> Rig {
+        let users = [(OWNER_ID, "owner"), (ALICE_ID, "alice")]
+            .map(|(id, name)| (id.parse().unwrap(), name.to_owned()));
+        let discord = Discord {
+            public_key: signing_key().verifying_key(),
+            users: users.to_vec(),
+        };
+        Rig::build(&ALICE, Some(discord))
+    }
+
+    fn build(players: &[(&str, &str)], discord: Option<Discord>) -> Rig {
+        let players = players.iter().map(|(name, token)| PlayerToken {
+            name: (*name).to_owned(),
+            token: Token::new(*token),
+        });
         let lines = Arc::new(Mutex::new(Vec::new()));
         let collect = lines.clone();
         let log = Log::to(move |line| collect.lock().unwrap().push(line.to_owned()));
         let bridge = Bridge::new(
             Token::new(MOD_TOKEN),
+            players.collect(),
+            discord,
             Duration::from_secs(300),
             Duration::from_secs(1_798_507_200),
             log,
@@ -139,8 +186,12 @@ impl Rig {
     }
 
     async fn connect(&self) -> Mod {
+        self.connect_as(MOD_TOKEN).await
+    }
+
+    async fn connect_as(&self, token: &str) -> Mod {
         let mut mod_ = self.websocket(PIPE).await;
-        send(&mut mod_, hello(MOD_TOKEN)).await;
+        send(&mut mod_, hello(token)).await;
         settle().await;
         mod_
     }
@@ -165,6 +216,12 @@ impl Rig {
     fn count(&self, line: &str) -> usize {
         let lines = self.lines.lock().unwrap();
         lines.iter().filter(|l| l.contains(line)).count()
+    }
+
+    /// The `taken_at` of a player's newest snapshot.
+    fn taken_at(&self, name: &str) -> String {
+        let data = self.bridge.snapshot(name).expect("no snapshot").data;
+        data["taken_at"].as_str().unwrap().to_owned()
     }
 
     fn reply(&self, reply: Reply) {
@@ -277,7 +334,7 @@ async fn without_the_token_nothing_changes() {
     settle().await;
     let started = Instant::now();
     stay(&mut mod_, 100).await;
-    let kept = rig.bridge.snapshot().unwrap().0;
+    let kept = rig.bridge.snapshot("owner").unwrap().data;
 
     let firsts = [
         hello(WRONG_TOKEN),
@@ -294,7 +351,7 @@ async fn without_the_token_nothing_changes() {
         over(&mut intruder).await;
     }
     assert_eq!(rig.titles(), ["Melvor Idle 2 is running again"]);
-    assert_eq!(rig.bridge.snapshot().unwrap().0, kept);
+    assert_eq!(rig.bridge.snapshot("owner").unwrap().data, kept);
 
     send(&mut mod_, food("a:food:1")).await;
     settle().await;
@@ -695,4 +752,344 @@ async fn stopping_waits_5_seconds_for_a_hub_that_does_not_answer() {
     let (_, ()) = tokio::join!(closed(&mut mod_), rig.bridge.stop(tasks));
     assert_eq!(started.elapsed().as_secs(), 5);
     assert_eq!(rig.count("It is lost."), 1);
+}
+
+const ALICE: [(&str, &str); 1] = [("alice", ALICE_TOKEN)];
+
+async fn snap(mod_: &mut Mod, taken_at: &str) {
+    send(mod_, snapshot_message(snapshot(taken_at))).await;
+    settle().await;
+}
+
+/// The status of the bridge's close, without answering it.
+async fn close_unanswered(mod_: &mut Mod) -> u16 {
+    let read = async {
+        loop {
+            match mod_.next().await {
+                Some(Ok(Message::Close(Some(frame)))) => return u16::from(frame.code),
+                Some(Ok(_)) => {}
+                other => panic!("no close: {other:?}"),
+            }
+        }
+    };
+    timeout(Duration::from_secs(1), read)
+        .await
+        .expect("not closed")
+}
+
+#[tokio::test(start_paused = true)]
+async fn two_players_at_once() {
+    let rig = Rig::with(&ALICE);
+    let mut owner = rig.connect().await;
+    let mut alice = rig.connect_as(ALICE_TOKEN).await;
+    snap(&mut owner, "owner-1").await;
+    snap(&mut alice, "alice-1").await;
+    assert_eq!(rig.taken_at("owner"), "owner-1");
+    assert_eq!(rig.taken_at("alice"), "alice-1");
+
+    let mut second = rig.connect().await;
+    assert_eq!(closed(&mut owner).await, 1000);
+    assert_eq!(rig.taken_at("alice"), "alice-1");
+    snap(&mut alice, "alice-2").await;
+    assert_eq!(rig.taken_at("alice"), "alice-2");
+
+    let mut alice_again = rig.connect_as(ALICE_TOKEN).await;
+    assert_eq!(closed(&mut alice).await, 1000);
+    assert_eq!(rig.taken_at("owner"), "owner-1");
+    snap(&mut second, "owner-2").await;
+    assert_eq!(rig.taken_at("owner"), "owner-2");
+    snap(&mut alice_again, "alice-3").await;
+    assert_eq!(rig.taken_at("alice"), "alice-3");
+
+    assert!(rig.bridge.snapshot("nobody").is_none());
+    assert_eq!(rig.count("owner: A mod connected."), 2);
+    assert_eq!(rig.count("alice: A mod connected."), 2);
+    assert_eq!(rig.count("owner: The mod's connection ended."), 1);
+    assert_eq!(rig.count("alice: The mod's connection ended."), 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_other_players_alerts_go_nowhere() {
+    let rig = Rig::with(&ALICE);
+    let mut owner = rig.connect().await;
+    send(&mut owner, food("a:food:1")).await;
+    settle().await;
+
+    let mut alice = rig.connect_as(ALICE_TOKEN).await;
+    let mut death = alert("b:death:1", "x", "open");
+    death["state"] = Value::Null;
+    death["dedupe_key"] = Value::Null;
+    for data in [
+        death,
+        alert("b:food:2", "food", "open"),
+        alert("b:food:3", "food", "resolved"),
+        alert("a:food:1", "food", "open"),
+        alert("a:food:1", "food", "resolved"),
+        json!("nonsense"),
+        json!({ "nonsense": [1] }),
+    ] {
+        send(&mut alice, event(data)).await;
+    }
+    snap(&mut alice, "alice-1").await;
+    send(&mut alice, snapshot_message(Value::Null)).await;
+    snap(&mut alice, "alice-2").await;
+    // No fresh snapshot for longer than the set time.
+    tokio::join!(stay(&mut owner, 400), stay(&mut alice, 400));
+    drop(alice);
+    stay(&mut owner, 400).await;
+    assert_eq!(rig.titles(), ["Low food: 18 left"]);
+
+    send(&mut owner, event(alert("a:food:4", "food", "resolved"))).await;
+    settle().await;
+    assert_eq!(rig.posts()[1]["id"], "a:food:4");
+    assert_eq!(rig.posts().len(), 2);
+    let lines = rig.lines.lock().unwrap().clone();
+    let named: Vec<&String> = lines.iter().filter(|l| l.contains("alice")).collect();
+    assert_eq!(
+        named,
+        [
+            "alice: A mod connected.",
+            "alice: The mod's connection ended."
+        ]
+    );
+    assert_eq!(rig.count("Passed on"), 2);
+    assert_eq!(rig.count("Dropped"), 0);
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_owners_alerts_arrive_once_while_another_floods() {
+    let rig = Rig::with(&ALICE);
+    let mut owner = rig.connect().await;
+    send(&mut owner, food("a:food:1")).await;
+    let mut alice = rig.connect_as(ALICE_TOKEN).await;
+    for number in 0..100 {
+        send(&mut alice, food(&format!("a:food:{number}"))).await;
+        let nonsense = Message::text("{ nonsense");
+        alice.send(nonsense).await.unwrap();
+        snap(&mut alice, &format!("alice-{number}")).await;
+    }
+    send(&mut owner, event(alert("a:bank:2", "bank", "open"))).await;
+    owner.send(Message::text("{ nonsense")).await.unwrap();
+    settle().await;
+    drop(alice);
+    send(&mut owner, event(alert("a:x:3", "x", "open"))).await;
+    settle().await;
+    let ids: Vec<Value> = rig.posts().iter().map(|e| e["id"].clone()).collect();
+    assert_eq!(ids, ["a:food:1", "a:bank:2", "a:x:3"]);
+    assert_eq!(rig.count("alice: Ignored a message from the mod."), 1);
+    assert_eq!(rig.count("owner: Ignored a message from the mod."), 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_token_that_fits_nobody_while_two_are_connected() {
+    let rig = Rig::with(&[("alice", ALICE_TOKEN), ("bob", BOB_TOKEN)]);
+    let mut owner = rig.connect().await;
+    let mut alice = rig.connect_as(ALICE_TOKEN).await;
+    let mut intruder = rig.connect_as(WRONG_TOKEN).await;
+    assert_eq!(closed(&mut intruder).await, 1008);
+    snap(&mut owner, "owner-1").await;
+    snap(&mut alice, "alice-1").await;
+    assert_eq!(rig.taken_at("owner"), "owner-1");
+    assert_eq!(rig.taken_at("alice"), "alice-1");
+    assert!(rig.bridge.snapshot("bob").is_none());
+    let lines = rig.lines.lock().unwrap().clone();
+    assert!(lines.contains(&"A token was refused.".to_owned()));
+}
+
+#[tokio::test(start_paused = true)]
+async fn stopping_closes_every_player_with_1001() {
+    let mut rig = Rig::with(&ALICE);
+    let mut owner = rig.connect().await;
+    let mut alice = rig.connect_as(ALICE_TOKEN).await;
+    let tasks = rig.tasks.take().unwrap();
+    let (first, second, ()) = tokio::join!(
+        closed(&mut owner),
+        closed(&mut alice),
+        rig.bridge.stop(tasks)
+    );
+    assert_eq!((first, second), (1001, 1001));
+}
+
+#[tokio::test(start_paused = true)]
+async fn four_connections_of_one_player_at_most() {
+    const REFUSED: &str = "alice: Refused a connection, too many are open.";
+    let rig = Rig::with(&ALICE);
+    let started = Instant::now();
+    let mut alices = vec![rig.connect_as(ALICE_TOKEN).await];
+    for _ in 0..3 {
+        let next = rig.connect_as(ALICE_TOKEN).await;
+        assert_eq!(close_unanswered(alices.last_mut().unwrap()).await, 1000);
+        alices.push(next);
+    }
+    let mut fifth = rig.connect_as(ALICE_TOKEN).await;
+    assert_eq!(closed(&mut fifth).await, 1013);
+    snap(alices.last_mut().unwrap(), "alice-4").await;
+    assert_eq!(rig.taken_at("alice"), "alice-4");
+    let mut owner = rig.connect().await;
+    send(&mut owner, food("a:food:1")).await;
+    settle().await;
+    assert_eq!(rig.posts().len(), 1);
+    assert!(started.elapsed() < Duration::from_secs(5));
+
+    sleep(Duration::from_secs(6)).await;
+    alices.push(rig.connect_as(ALICE_TOKEN).await);
+    snap(alices.last_mut().unwrap(), "alice-5").await;
+    assert_eq!(rig.taken_at("alice"), "alice-5");
+
+    // The one before it and three more are being closed.
+    assert_eq!(close_unanswered(&mut alices[3]).await, 1000);
+    for _ in 0..2 {
+        alices.push(rig.connect_as(ALICE_TOKEN).await);
+    }
+    for _ in 0..20 {
+        let mut refused = rig.connect_as(ALICE_TOKEN).await;
+        assert_eq!(closed(&mut refused).await, 1013);
+    }
+    settle().await;
+    let mut waiting = Vec::new();
+    for _ in 0..16 {
+        waiting.push(rig.websocket(PIPE).await);
+    }
+    assert_eq!(rig.status(None).await, 503);
+    assert_eq!(rig.count(REFUSED), 1);
+    assert_eq!(rig.count("alice: A mod connected."), 7);
+}
+
+const UNKNOWN_ID: &str = "333333333333333333";
+
+/// One request of its own connection: the status, the headers in lower case and the body.
+async fn http(
+    rig: &Rig,
+    method: &str,
+    path: &str,
+    headers: &str,
+    body: &[u8],
+) -> (u16, String, String) {
+    let mut stream = rig.open(PIPE).await;
+    let head = format!(
+        "{method} {path} HTTP/1.1\r\nHost: bridge.test\r\n{headers}Content-Length: {}\r\n\r\n",
+        body.len()
+    );
+    stream.write_all(head.as_bytes()).await.unwrap();
+    stream.write_all(body).await.unwrap();
+    let mut answer = Vec::new();
+    let read = stream.read_to_end(&mut answer);
+    timeout(WAIT, read).await.expect("not closed").unwrap();
+    let answer = String::from_utf8(answer).unwrap();
+    let (head, body) = answer.split_once("\r\n\r\n").unwrap();
+    let status = head.split(' ').nth(1).unwrap().parse().unwrap();
+    (status, head.to_ascii_lowercase(), body.to_owned())
+}
+
+/// As Discord sends it.
+async fn interaction(rig: &Rig, body: &Value) -> (u16, String, String) {
+    let body = body.to_string();
+    let headers = format!(
+        "X-Signature-Ed25519: {}\r\nX-Signature-Timestamp: {SIGNED_AT}\r\n",
+        sign(SIGNED_AT, body.as_bytes())
+    );
+    http(rig, "POST", "/discord", &headers, body.as_bytes()).await
+}
+
+async fn asked(rig: &Rig, user: &str) -> String {
+    let (status, head, body) = interaction(rig, &command(user, true)).await;
+    assert_eq!(status, 200);
+    assert!(head.contains("\r\ncontent-type: application/json"));
+    answer_text(&body)
+}
+
+#[tokio::test(start_paused = true)]
+async fn no_discord_route_without_the_settings() {
+    let rig = Rig::new();
+    for method in ["GET", "POST", "PUT"] {
+        assert_eq!(http(&rig, method, "/discord", "", b"").await.0, 404);
+    }
+    assert_eq!(interaction(&rig, &json!({ "type": 1 })).await.0, 404);
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_discord_route() {
+    let rig = Rig::with_discord();
+    let (status, head, body) = interaction(&rig, &json!({ "type": 1 })).await;
+    assert_eq!((status, body.as_str()), (200, r#"{"type":1}"#));
+    assert!(head.contains("\r\ncontent-type: application/json"));
+    for method in ["GET", "PUT", "DELETE"] {
+        assert_eq!(http(&rig, method, "/discord", "", b"").await.0, 405);
+    }
+    let (status, _, body) = http(&rig, "POST", "/discord", "", &[b'a'; 32 * 1024 + 1]).await;
+    assert_eq!((status, body.as_str()), (413, ""));
+    // 32 KB is taken, and then its missing signature is seen.
+    let (status, _, body) = http(&rig, "POST", "/discord", "", &[b'a'; 32 * 1024]).await;
+    assert_eq!((status, body.as_str()), (401, ""));
+    assert_eq!(http(&rig, "GET", "/healthz", "", b"").await.0, 200);
+    assert_eq!(rig.status(Some("null")).await, 403);
+    assert_eq!(rig.status(None).await, 101);
+}
+
+#[tokio::test(start_paused = true)]
+async fn discord_takes_no_place_and_disturbs_nothing() {
+    let rig = Rig::with_discord();
+    let mut owner = rig.connect().await;
+    send(&mut owner, snapshot_message(marked_snapshot("Owner"))).await;
+    send(&mut owner, food("a:food:1")).await;
+    settle().await;
+    let kept = rig.bridge.snapshot("owner").unwrap().data;
+    let posts = rig.posts();
+
+    let mut waiting = Vec::new();
+    for _ in 0..16 {
+        waiting.push(rig.websocket(PIPE).await);
+    }
+    assert_eq!(rig.status(None).await, 503);
+    for _ in 0..3 {
+        assert!(asked(&rig, OWNER_ID).await.contains("OwnerHero"));
+    }
+    let alice = asked(&rig, ALICE_ID).await;
+    assert_eq!(
+        alice,
+        "Nothing has come from the game since the bridge started."
+    );
+    asked(&rig, UNKNOWN_ID).await;
+
+    assert_eq!(rig.bridge.snapshot("owner").unwrap().data, kept);
+    assert_eq!(rig.posts(), posts);
+    assert_eq!(rig.count("The mod's connection ended."), 0);
+    send(&mut owner, event(alert("a:bank:2", "bank", "open"))).await;
+    settle().await;
+    assert_eq!(rig.posts().len(), posts.len() + 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn discord_log_lines_come_once_a_minute() {
+    const LINES: [&str; 3] = [
+        "Answered a status request.",
+        "Refused a status request from someone unknown.",
+        "Refused a request to /discord with a wrong signature.",
+    ];
+    let rig = Rig::with_discord();
+    let mut alice = rig.connect_as(ALICE_TOKEN).await;
+    send(&mut alice, snapshot_message(marked_snapshot("Alice"))).await;
+    settle().await;
+    let ask = async || {
+        for _ in 0..3 {
+            asked(&rig, ALICE_ID).await;
+            asked(&rig, UNKNOWN_ID).await;
+            let body = command(OWNER_ID, false).to_string();
+            let headers = format!(
+                "X-Signature-Ed25519: {}\r\nX-Signature-Timestamp: {SIGNED_AT}\r\n",
+                "0".repeat(128)
+            );
+            let answer = http(&rig, "POST", "/discord", &headers, body.as_bytes()).await;
+            assert_eq!((answer.0, answer.2.as_str()), (401, ""));
+        }
+    };
+    ask().await;
+    for line in LINES {
+        assert_eq!(rig.count(line), 1);
+    }
+    sleep(Duration::from_secs(61)).await;
+    ask().await;
+    for line in LINES {
+        assert_eq!(rig.count(line), 2);
+    }
 }

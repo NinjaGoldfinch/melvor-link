@@ -1,20 +1,23 @@
 //! The messages the mod and the bridge exchange. The examples in
 //! `contract/examples` are read by the tests of both sides.
 //!
-//! The decisions ([`event`], [`queue`], [`state`]) are plain code that takes the time as a value. [`server`],
-//! [`hub`] and `main.rs` are the thin parts around it.
+//! The decisions ([`discord`], [`event`], [`players`], [`queue`], [`state`], [`status`]) are plain code that
+//! takes the time as a value. [`server`], [`hub`] and `main.rs` are the thin parts around it.
 
+pub mod discord;
 pub mod event;
 pub mod hub;
 pub mod log;
+pub mod players;
 pub mod queue;
 pub mod server;
 pub mod settings;
 pub mod state;
+pub mod status;
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use subtle::ConstantTimeEq;
+use subtle::{Choice, ConstantTimeEq};
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
@@ -43,7 +46,12 @@ impl Token {
 
     /// Compares in constant time. A different length answers early, which is accepted.
     pub fn matches(&self, other: &Token) -> bool {
-        self.0.as_bytes().ct_eq(other.0.as_bytes()).into()
+        self.same(other).into()
+    }
+
+    /// As [`Token::matches`], with an answer that can be used without a branch.
+    pub(crate) fn same(&self, other: &Token) -> Choice {
+        self.0.as_bytes().ct_eq(other.0.as_bytes())
     }
 
     /// The text of an `Authorization` header.

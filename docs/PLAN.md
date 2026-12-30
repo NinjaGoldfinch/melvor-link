@@ -10,6 +10,7 @@ Statuses are as in docs/DESIGN.md. The numbers in task 1 are **Proposed**: they 
 - [x] Farming plots counted from the plot's state
 - [x] Runes, and when food, ammo and runes run out
 - [x] Level progress and XP per hour in the snapshot
+- [x] The bridge serves several players, each with a token of their own. Only the owner's alerts reach `ninja-notify`
 
 ## 1. Mod: alerts
 
@@ -98,10 +99,10 @@ Every alert goes to Discord. Only `warn` and `error` also go to the phone, so fa
 
 ## 5. Status in Discord
 
-- [ ] `/melvor status`, for the owner alone, answered within Discord's 3 seconds, from the bridge's own Discord application
-- [ ] Shows each skill's level, progress to the next, XP per hour and when the next level comes, from `action.skills`
-- [ ] Falls back to the last snapshot, with its age, when the mod does not answer
-- [ ] The owner checks it in the game
+- [x] `/status`, which shows each player their own game, answered within Discord's 3 seconds, from the bridge's own Discord application. Discord sends it to `POST /discord` through the tunnel; the bridge connects to nothing
+- [x] Shows each skill's level, progress to the next, XP per hour and when the next level comes, from `action.skills`, and the fight, farming, ranching and the bank
+- [x] Answers from the last snapshot, with its age, and says when there has been no news. It never asks the mod: `status.get` stays unused
+- [ ] The owner sets up the application ([deploy/README.md](../deploy/README.md#the-discord-command-once)) and checks it in the game
 
 ## Later
 

@@ -1,7 +1,9 @@
 //! The settings, from the environment only. An error names the variable and never its value.
 
 use crate::Token;
+use crate::discord::{hex, user_id};
 use axum::http::{HeaderValue, Uri};
+use ed25519_dalek::VerifyingKey;
 use std::ffi::OsString;
 use std::fmt;
 use std::net::{IpAddr, Ipv6Addr, SocketAddr};
@@ -12,13 +14,42 @@ pub const NOTIFY_TOKEN: &str = "MELVOR_BRIDGE_NOTIFY_TOKEN";
 pub const NOTIFY_URL: &str = "MELVOR_BRIDGE_NOTIFY_URL";
 pub const LISTEN: &str = "MELVOR_BRIDGE_LISTEN";
 pub const GONE_SECONDS: &str = "MELVOR_BRIDGE_GONE_SECONDS";
+pub const PLAYERS: &str = "MELVOR_BRIDGE_PLAYERS";
+pub const DISCORD_PUBLIC_KEY: &str = "MELVOR_BRIDGE_DISCORD_PUBLIC_KEY";
+pub const DISCORD_OWNER: &str = "MELVOR_BRIDGE_DISCORD_OWNER";
+
+/// The name of the owner of `MELVOR_BRIDGE_TOKEN`. [`PLAYERS`] may not list it.
+pub const OWNER: &str = "owner";
+/// The most names [`PLAYERS`] may hold.
+pub const MAX_OTHERS: usize = 15;
 
 #[derive(Debug)]
 pub struct Settings {
+    /// The owner's.
     pub token: Token,
+    /// The other players, in the order of the list.
+    pub players: Vec<PlayerToken>,
     pub notify: NotifyTarget,
     pub listen: SocketAddr,
     pub gone_after: Duration,
+    /// None when `/discord` is off.
+    pub discord: Option<Discord>,
+}
+
+/// What `/discord` needs. None of it is a secret.
+#[derive(Debug, Clone)]
+pub struct Discord {
+    /// The application's. Never a weak one.
+    pub public_key: VerifyingKey,
+    /// Each player's Discord user id and name, the owner's under [`OWNER`].
+    pub users: Vec<(u64, String)>,
+}
+
+/// A player who is not the owner.
+#[derive(Debug, Clone)]
+pub struct PlayerToken {
+    pub name: String,
+    pub token: Token,
 }
 
 /// Where and how to post to the hub, built once.
@@ -33,7 +64,7 @@ pub struct NotifyTarget {
 
 #[derive(Debug)]
 pub struct SettingsError {
-    pub variable: &'static str,
+    pub variable: String,
     pub reason: &'static str,
 }
 
@@ -45,13 +76,16 @@ impl fmt::Display for SettingsError {
 
 type Result<T> = std::result::Result<T, SettingsError>;
 
-fn wrong<T>(variable: &'static str, reason: &'static str) -> Result<T> {
-    Err(SettingsError { variable, reason })
+fn wrong<T>(variable: &str, reason: &'static str) -> Result<T> {
+    Err(SettingsError {
+        variable: variable.to_owned(),
+        reason,
+    })
 }
 
 impl Settings {
     pub fn read(lookup: impl Fn(&str) -> Option<OsString>) -> Result<Settings> {
-        let optional = |name: &'static str| match lookup(name) {
+        let optional = |name: &str| match lookup(name) {
             None => Ok(None),
             Some(value) => match value.into_string() {
                 Ok(text) if text.is_empty() => wrong(name, "is empty"),
@@ -59,7 +93,7 @@ impl Settings {
                 Err(_) => wrong(name, "is not readable text"),
             },
         };
-        let required = |name: &'static str| match optional(name)? {
+        let required = |name: &str| match optional(name)? {
             Some(text) => Ok(text),
             None => wrong(name, "is missing"),
         };
@@ -70,6 +104,24 @@ impl Settings {
             return wrong(NOTIFY_TOKEN, "must not be the same as MELVOR_BRIDGE_TOKEN");
         }
         let notify = notify(&required(NOTIFY_URL)?, &notify_token)?;
+
+        let mut players: Vec<PlayerToken> = Vec::new();
+        if let Some(list) = optional(PLAYERS)? {
+            for name in names(&list)? {
+                let variable = format!("MELVOR_BRIDGE_PLAYER_{}_TOKEN", name.to_ascii_uppercase());
+                let theirs = self::token(&variable, required(&variable)?)?;
+                if theirs.matches(&token)
+                    || theirs.matches(&notify_token)
+                    || players.iter().any(|earlier| theirs.matches(&earlier.token))
+                {
+                    return wrong(&variable, "must not be the same as another token");
+                }
+                players.push(PlayerToken {
+                    name: name.to_owned(),
+                    token: theirs,
+                });
+            }
+        }
 
         let listen = match optional(LISTEN)? {
             None => SocketAddr::from(([127, 0, 0, 1], 8790)),
@@ -88,16 +140,90 @@ impl Settings {
             },
         };
 
+        let public_key = match optional(DISCORD_PUBLIC_KEY)? {
+            None => None,
+            Some(text) => Some(self::public_key(&text)?),
+        };
+        let owner = (OWNER, DISCORD_OWNER.to_owned());
+        let others = players.iter().map(|player| {
+            let name = player.name.to_ascii_uppercase();
+            let variable = format!("MELVOR_BRIDGE_PLAYER_{name}_DISCORD");
+            (player.name.as_str(), variable)
+        });
+        let mut users: Vec<(u64, String)> = Vec::new();
+        for (name, variable) in std::iter::once(owner).chain(others) {
+            match (public_key.is_some(), optional(&variable)?) {
+                (true, Some(text)) => {
+                    let Some(id) = user_id(&text) else {
+                        return wrong(&variable, "must be a Discord user id");
+                    };
+                    if users.iter().any(|(earlier, _)| *earlier == id) {
+                        return wrong(&variable, "must not be the same as another player's id");
+                    }
+                    users.push((id, name.to_owned()));
+                }
+                (true, None) => return wrong(&variable, "is missing"),
+                (false, Some(_)) => {
+                    return wrong(&variable, "is set without MELVOR_BRIDGE_DISCORD_PUBLIC_KEY");
+                }
+                (false, None) => {}
+            }
+        }
+        let discord = public_key.map(|public_key| Discord { public_key, users });
+
         Ok(Settings {
             token,
+            players,
             notify,
             listen,
             gone_after: Duration::from_secs(gone_after),
+            discord,
         })
     }
 }
 
-fn token(name: &'static str, text: String) -> Result<Token> {
+/// The names in the list, all of them checked, so that only a checked name gets into a variable's name and
+/// from there into an error.
+fn names(list: &str) -> Result<Vec<&str>> {
+    let names: Vec<&str> = list.split(',').collect();
+    if names.len() > MAX_OTHERS {
+        return wrong(PLAYERS, "holds more than 15 names");
+    }
+    for (at, name) in names.iter().enumerate() {
+        let shaped = name.len() <= 16
+            && name.starts_with(|first: char| first.is_ascii_lowercase())
+            && name
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit());
+        if !shaped {
+            return wrong(
+                PLAYERS,
+                "must hold names of 1 to 16 lower-case letters and digits, each starting with a letter, \
+                 with commas and no spaces between them",
+            );
+        }
+        if *name == OWNER {
+            return wrong(PLAYERS, "must not list the reserved name");
+        }
+        if names[..at].contains(name) {
+            return wrong(PLAYERS, "lists a name twice");
+        }
+    }
+    Ok(names)
+}
+
+/// A weak key is one under which a signature can be made up without the private key.
+fn public_key(text: &str) -> Result<VerifyingKey> {
+    let Some(bytes) = hex::<32>(text.as_bytes()) else {
+        return wrong(DISCORD_PUBLIC_KEY, "must be 64 hex characters");
+    };
+    match VerifyingKey::from_bytes(&bytes) {
+        Ok(key) if !key.is_weak() => Ok(key),
+        _ => wrong(DISCORD_PUBLIC_KEY, "is not a usable Ed25519 public key"),
+    }
+}
+
+fn token(name: &str, text: String) -> Result<Token> {
     if text == "example-token-not-real" {
         return wrong(name, "is the made-up token of the examples");
     }

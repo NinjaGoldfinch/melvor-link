@@ -6,7 +6,7 @@ Statuses: **Agreed** (the owner said so), **Proposed** (recommended, not confirm
 
 - **Agreed:** a C# mod for Melvor Idle 2 connects out over a WebSocket. A backend speaks to Discord. Alerts: death, low food or ammo, idle, farming, ranching, bank. Status on request.
 - **Agreed:** all of it is built in the factory.
-- **Proposed:** the backend is a small Rust bridge. It sends alerts to `ninja-notify`'s `POST /v1/events` and has its own Discord application for `/melvor status`. The hub's bot overwrites the whole command list of its own application, so the two must not share one.
+- **Proposed:** the backend is a small Rust bridge. It sends alerts to `ninja-notify`'s `POST /v1/events` and has its own Discord application for `/status`, which shows each player their own game ([Status in Discord](#status-in-discord)). The command is `/status` and each player gets it: both are the owner's choices. The hub's bot overwrites the whole command list of its own application, so the two must not share one.
 - **Proposed:** the address is a setting with no built-in value. The one in use since 2026-12-30 is a `wss://` address that a Cloudflare Tunnel passes to `127.0.0.1:8790` on the server. Port 8765 is the factory's web UI, which an SSH tunnel also opens on the PC.
 - **Proposed:** the mod sends a token in its first message, and the bridge refuses a browser's `Origin`.
 
@@ -33,7 +33,7 @@ Farming automation items (`farming.automation_items`): an item at 0 a day or les
 | mod | `hello` | `session`, `sent_at`, `token` | Always first on a connection |
 | mod | `snapshot` | `session`, `sent_at`, `data`: the snapshot, or null when no character is open | The newest one after connecting, then each new one |
 | mod | `event` | `session`, `sent_at`, `data`: the alert | An alert keeps its `data.id` each time it is sent; the envelope gets a new `id` |
-| bridge | `request` | `method`, `params` | `status.get` is the only method. Its `params` are `{}`, and the mod ignores any it is given |
+| bridge | `request` | `method`, `params` | `status.get` is the only method. Its `params` are `{}`, and the mod ignores any it is given. The bridge does not send it ([Status in Discord](#status-in-discord)) |
 | mod | `response` | `reply_to`, `ok`, `data` | For `status.get`, `ok` true and the whole newest snapshot, or null. For another method, `ok` false and `{ "error": "unknown_method" }` |
 
 Anything else the mod receives, broken JSON and unknown types included, is ignored, with a log line at most once a minute that does not repeat it. No message can change the game, the settings or the mod.
@@ -117,23 +117,82 @@ From the environment only. A missing or wrong value stops the start, with an err
 
 | Variable | What it is |
 |---|---|
-| `MELVOR_BRIDGE_TOKEN` | Required. The mod's token |
-| `MELVOR_BRIDGE_NOTIFY_TOKEN` | Required. The bridge's sender token for `ninja-notify`. Not the same as the mod's |
+| `MELVOR_BRIDGE_TOKEN` | Required. The token of the owner's mod |
+| `MELVOR_BRIDGE_NOTIFY_TOKEN` | Required. The bridge's sender token for `ninja-notify` |
 | `MELVOR_BRIDGE_NOTIFY_URL` | Required, such as `http://127.0.0.1:8490/v1/events`. Only `http://` to a loopback IP address, so no token crosses a network and the bridge needs no TLS library |
 | `MELVOR_BRIDGE_LISTEN` | Default `127.0.0.1:8790`. Loopback only |
 | `MELVOR_BRIDGE_GONE_SECONDS` | Default 300, from 120 to 86400. The mod can pause 60 seconds between attempts |
+| `MELVOR_BRIDGE_PLAYERS` | Optional. The other players' names, such as `alice,bob`: at most 15, with commas and no spaces. A name is 1 to 16 lower-case letters and digits, starts with a letter, is not `owner` and appears once |
+| `MELVOR_BRIDGE_PLAYER_<NAME>_TOKEN` | Required for each listed name, with the name in capitals. That player's token |
+| `MELVOR_BRIDGE_DISCORD_PUBLIC_KEY` | Optional. The Discord application's public key, 64 hex characters. A value that is not an Ed25519 key, or is a weak one, is refused. Not a secret. It turns `/discord` on |
+| `MELVOR_BRIDGE_DISCORD_OWNER` | The owner's Discord user id. Required with the public key, refused without it |
+| `MELVOR_BRIDGE_PLAYER_<NAME>_DISCORD` | The same for each listed name |
 
-A token is 32 to 1024 letters, digits and `-._~+/=`, and not the made-up one of the examples.
+A Discord user id is 1 to 20 digits, a number above 0 that fits 64 bits, with no leading zero. No two players have the same one. None of the ids is a secret. The `_DISCORD` line of a name that is not listed is not read.
+
+A token is 32 to 1024 letters, digits and `-._~+/=`, and not the made-up one of the examples. All tokens differ, the one for `ninja-notify` included. The token line of a name that is not listed is not read.
+
+### Players
+
+The owner is the player of `MELVOR_BRIDGE_TOKEN`, named `owner`. The others are those of `MELVOR_BRIDGE_PLAYERS`.
+
+- **Agreed:** other players' alerts go nowhere for now. Only the owner's reach `ninja-notify`.
+- **Proposed:** the token in `hello` decides whose connection it is. The message and the mod are as for one player. The token is compared with every player's in constant time, without stopping at a match. A token of another length is answered early.
+- **Proposed:** each player has their own state, current connection and newest snapshot. A good `hello` replaces only the same player's older connection, and nothing a connection sends reads or changes anything of another player's.
+- **Proposed:** of another player only the newest snapshot and when a fresh one last came are kept. Their `event` messages are dropped without a log line. Nothing of theirs enters the queue: no alert, no `game.gone` and no resolving.
+- **Proposed:** the limits before `hello` are shared. The log lines about a player's connection and messages start with the player's name.
+
+What is said below under "What it sends to the hub" and "The same alert, and a game that goes" is about the owner's mod only, except what fresh means.
 
 ### Connections
 
-- The WebSocket is at `/`. `GET /healthz` answers JSON, `{"ok":true,"version":"0.1.0"}`, with the bridge's version. There is no other route, and nothing over HTTP shows the snapshot.
+- The WebSocket is at `/`. `GET /healthz` answers JSON, `{"ok":true,"version":"0.2.0"}`, with the bridge's version. With the Discord settings there is also `POST /discord` ([Status in Discord](#status-in-discord)), the only thing over HTTP that shows anything of a snapshot, and only in an answer to a request that Discord signed. There is no other route.
 - An `Origin` header gets 403. 16 connections may be without a good `hello`; the next gets 503.
 - The HTTP part has 10 seconds, at most 16 KB of headers and no keep-alive, and at most 64 connections are in it. More wait in the system's queue.
-- The `hello` (`v` 1, text, at most 4 KB) must come within 10 seconds of the upgrade. Anything else, or too slow, is closed with 1002; a wrong token with 1008; a replaced mod with 1000; a stopping bridge with 1001. After a close the bridge reads and drops for at most 5 seconds.
+- The `hello` (`v` 1, text, at most 4 KB) must come within 10 seconds of the upgrade. Anything else, or too slow, is closed with 1002; a wrong token with 1008; a replaced mod of the same player with 1000; a player with too many connections with 1013; a stopping bridge with 1001. After a close the bridge reads and drops for at most 5 seconds.
+- At most 4 connections of one player, the owner included, are alive after a good `hello`: the current one and those still being closed. A good `hello` of a player who has 4 is closed with 1013. It does not become current and changes nothing, and it keeps its place among the 16 until it has closed. The mod tries again after its usual pause.
 - A message or frame over 64 KB ends the connection. At most 64 KB waits to be written.
 - The bridge answers pings, sends one every 20 seconds and ends a connection on which nothing has arrived for 60.
-- After `hello`, what it cannot use is ignored, with a log line at most once a minute that repeats nothing of it. It sends no `request` yet.
+- After `hello`, what it cannot use is ignored, with a log line at most once a minute for each player that repeats nothing of it. It sends no `request`.
+
+### Status in Discord
+
+**Proposed.** A player types `/status` in Discord and sees what their own character is doing, never anyone else's.
+
+- Discord sends the command to the bridge as an HTTPS request, `POST /discord`, through the tunnel the mod uses. The bridge keeps no connection to Discord and calls nothing there. So it holds no bot token, needs no TLS library, and the unit's loopback-only rule stays.
+- The bridge answers from the last snapshot it has of that player and never asks the mod. The mod's answer to `status.get` is the snapshot it has already sent, so asking would only add waiting. `status.get` stays in the mod and the contract, unused.
+- The application has one command, so the command's name is not looked at and can be changed in Discord without a release. No option or other part of the request chooses a player: only the user id does.
+
+Read in Discord's documentation on 2026-12-30, not tried against Discord: each request has `X-Signature-Ed25519` (hex) and `X-Signature-Timestamp`, and the signature covers the timestamp's bytes and then the raw body; a bad one must get 401, and Discord sends bad ones on purpose and removes an address that accepts them; `type` 1 is a ping, answered `{"type":1}` as JSON; `type` 2 is a command, answered within 3 seconds in the response to the same request, as `{"type":4,"data":{...}}`; the user is `member.user.id` in a server and `user.id` in a direct message. Read there on 2026-12-31: `embeds` and the flag 64, which shows an answer to the asker alone, in the answer to a command; `integration_types` and `contexts` on a command; a bot token or a client credentials token registers one.
+
+The request, in this order:
+
+1. A body over 32 KB gets 413. The 10 seconds of the HTTP part cover reading it.
+2. The signature is checked over the raw bytes with `verify_strict`, before anything of the body is parsed. A header that is missing, given twice or malformed, or a signature that does not fit, gets 401 with an empty body.
+3. A ping gets its answer. For a command the user id picks the player: `member.user` when there is a `member`, else `user`. A user who is no player gets "You are not set up to use this command.", which says nothing of any game or player. Broken JSON, another type or a command without a user gets 400.
+
+Every answer to a command has `flags` 64, `allowed_mentions` `{"parse":[]}` and one embed with only a `description`. An embed, because ten skills with escaped names can pass the 2,000 characters of plain text; an embed's description takes 4,096. Whole lines are left out from the end if it would be longer.
+
+The route takes none of the 16 places for a `hello` and changes nothing. Nothing of a body is kept or logged: it holds an interaction token, a secret for 15 minutes, and the user's id and name. At most once a minute each: "Answered a status request.", "Refused a status request from someone unknown." and "Refused a request to /discord with a wrong signature.". Another method gets 405. Without the Discord settings the path gets 404.
+
+What it shows, each line left out when the snapshot has nothing for it:
+
+- The character, then the target, or that nothing is running when `action` is null.
+- Each of `action.skills` in order, at most 10, then how many more: name, level, percent to the next level (rounded down), XP an hour and when the next level comes. At the level cap only the level and the rate.
+- In a fight: health (rounded down), food and ammo with the quantity and when each runs out, and the rune that runs out first.
+- Farming: ready, growing, empty and the next one ready. A plot giving its bonus is in none of them. Ranching: only when it needs attention. Bank: used of the maximum.
+- How old the snapshot is, in words.
+
+Rules:
+
+- A time is shown as `<t:SECONDS:R>`, which each viewer's app counts down itself. The mod's times have an offset: the local part is read with `humantime` as if it were `Z`, and the offset is taken off. A time that cannot be read is left out.
+- The age is by the bridge's clock, since the last fresh snapshot arrived, so the old one a mod sends again after reconnecting does not start it again. When it is over 30 seconds, or the mod is not connected, the first line says that there is no news, with the age.
+- A null snapshot: "The game is running, but no character is open." when connected, else "The game is not connected.". No snapshot since the start is said as such.
+- Ids are shown without the part up to the colon.
+- Text of the snapshot is untrusted. Line breaks, control characters and the characters that turn the direction of text are taken out, it is cut to 50 characters, and every ASCII punctuation character but the apostrophe and the comma gets a backslash.
+- A value that is missing, of the wrong type, below 0 or over 999,999,999,999,999 leaves out its part. It can never cause a panic.
+
+Assumed, not read: that Discord shows no backslash before any escaped character, and that somebody who has embeds turned off, or lacks a permission for them in a server, may see an empty answer.
 
 ### What it sends to the hub
 
@@ -170,9 +229,22 @@ Read in `ninja-notify`'s code (commit 5bbcad2), not assumed:
 - Open alerts past 256 are passed on, but the bridge never resolves them.
 - The hub closes an alert that stays open for over 7 days.
 - If the bridge resolved an alert and then restarted, the mod's repeat has an id the hub knows, so it is dropped.
-- Two mods with the same token keep replacing each other.
-- Cloudflare ends the encryption and can read the mod's token. A program on the server that listens on the bridge's or the hub's port while that one is down gets the token sent there.
+- Two mods with the same token, so of one player, keep replacing each other. Those of different players do not.
+- A player whose token leaks can have their status faked, and nothing else.
+- The players' state is lost at a restart, as the owner's is.
+- The owner's snapshot is kept parsed, which can take about 9 MB for a 64 KB message. Each other player's is kept as text, up to about 250 KB.
+- Each player has at most 4 connections alive, and each can hold 64 KB of an unfinished message and 64 KB that waits to be written.
+- A player with a token can keep the bridge busy: every message is parsed before anything else, a 64 KB message can take about 9 MB for a moment, and the bridge has one thread.
+- The lines for a connection and its end are not limited. A player who connects in a loop writes two lines each time, and journald by default drops a unit's lines past 10,000 in 30 seconds (read in the defaults of systemd 255, not on the server), so such a flood can hide other lines. The flood itself carries the player's name.
+- Cloudflare ends the encryption and can read every player's token. A program on the server that listens on the bridge's or the hub's port while that one is down gets the tokens sent there.
 - A panic stops the bridge. What was in memory is lost, and the service manager must start it again.
+- A signed request can be sent again by whoever holds it, which only Discord and Cloudflare do. It gives the status and changes nothing. The bridge does not check the age of the timestamp.
+- Cloudflare and Discord can read the status.
+- Somebody who fills the 64 places of the HTTP part can delay the answer to `/status` past Discord's 3 seconds.
+- After a restart there is no status until the mod reconnects.
+- One status can take about 9 MB for a moment, to copy or parse a snapshot. The bridge has one thread, so two do not overlap.
+- Anybody can make the bridge check a signature, without any token. One check takes about 0.05 ms for an empty body and 0.11 ms for 32 KB on one core (tried on the build machine, 2026-12-31), and the bridge has one thread.
+- The Discord application is public, so any user who has its link can add it and send signed commands. Each gets the fixed sentence, costs one check and reads no player's state.
 
 ### Release and deploy
 
@@ -189,7 +261,7 @@ Accepted limits. What is said about `ninja-actions` was read there (commit 9d6ce
 - Read in `infra/runner-add.sh`: that machine runs one runner for each of the owner's repositories, all as the one user `runner`. So another repository's build can reach this one's key, and a build here can reach theirs.
 - `ngf-ci-ca1` now also runs a pull request's release scripts and smoke test. This repository's workflows never give it the deploy key or a token that can write to the repository. A branch's own workflow can ask for a write token on any runner, which is the same gap as a branch naming `proxmox`.
 - A tag's gate also runs on `ngf-ci-ca1`, so code left there by a pull request can make it pass falsely. `release` publishes only the tarball whose digest `build` gave as its output: another job can replace the artifact but cannot set that output. This was reasoned from GitHub's documentation and not tried.
-- What the key gives: any uploaded release runs as the unit's user, inside the unit's limits, with both tokens. It cannot change the unit or the environment file. That is why both are installed by hand and never deployed.
+- What the key gives: any uploaded release runs as the unit's user, inside the unit's limits, with all its tokens. It cannot change the unit or the environment file. That is why both are installed by hand and never deployed.
 - `ninja-actions` is followed by a moving tag: whoever can move `v1` there gets the key at the next deploy.
 
 ## Read in the game's code (save version 0.11.9)

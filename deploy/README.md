@@ -121,6 +121,80 @@ It refuses a tag that is not on `main`. The server unpacks the release, points `
 
 To roll back, deploy an older tag. The server keeps the last five releases.
 
+## The Discord command, once
+
+`/status` needs a release from v0.2.0. In this order.
+
+1. **Make the application** in Discord's [developer portal](https://discord.com/developers/applications), one of its own: not the one `ninja-notify` uses. Under Installation allow **User Install** only, with the scope `applications.commands`, so nobody needs to add it to a server. Leave **Public Bot** on, or the other players cannot add it. Each player, the owner included, then adds it to their own account with its install link from that page.
+
+2. **Put the public key and the ids in the environment file.** The public key is under General Information. A user id is copied in Discord with Developer Mode on (Settings, Advanced), by a right click on the user. Set the owner's id and one for every name in `MELVOR_BRIDGE_PLAYERS`, or the bridge does not start. None of these is a secret.
+
+   ```sh
+   editor /etc/melvor-bridge/env
+   ```
+
+   ```sh
+   MELVOR_BRIDGE_DISCORD_PUBLIC_KEY=<public key>
+   MELVOR_BRIDGE_DISCORD_OWNER=<the owner's Discord user id>
+   MELVOR_BRIDGE_PLAYER_ALICE_DISCORD=<alice's Discord user id>
+   ```
+
+3. **Deploy** the release ([Deploy and roll back](#deploy-and-roll-back)). If it was deployed already, `systemctl restart melvor-bridge` reads the file. Then look at `systemctl status melvor-bridge`.
+
+4. **Set the address.** Under General Information, set the Interactions Endpoint URL to `https://<host>/discord`, with the tunnel's host name. Discord checks it at once, and refuses it when the check fails. Cloudflare must not put Access or a challenge in front of `/discord`, and a rule that lets only the mod's `User-Agent` through must leave `/discord` out.
+
+5. **Register the command**, with one request to Discord's API. Run it on your own computer, in bash. It needs the application's bot token (under Bot), which is a secret: it is read without showing it, is never typed in a command and is never given to the bridge. Fill in the application's id, paste the token when the command waits for it, and press Enter:
+
+   ```sh
+   ( read -rs t && printf 'Authorization: Bot %s\n' "$t" | curl -sS --fail-with-body -H @- -H 'Content-Type: application/json' -d '{"name":"status","description":"What your character is doing","type":1,"integration_types":[1],"contexts":[0,1,2]}' https://discord.com/api/v10/applications/<application id>/commands )
+   ```
+
+   The brackets run it in a shell of its own, so the token is gone with it. Never add `-v`, `--trace` or `set -x`: each prints the `Authorization` header. Then **reset the token** under Bot in the portal. Nothing needs the old one or the new one.
+
+A rollback to a release before v0.2.0 makes Discord's checks of the address fail. Taking the public key and every id out of the environment file turns `/discord` off.
+
+## Adding a player
+
+Each other player has a name and a token of their own. Their alerts go nowhere for now ([docs/DESIGN.md](../docs/DESIGN.md#players)). This needs a release newer than v0.1.0, which ignores these variables and refuses the player's token.
+
+On the server, as root. The example adds `alice`.
+
+1. Make the token and add its line to the environment file:
+
+   ```sh
+   ( umask 077; t=$(openssl rand -hex 32) && printf '\nMELVOR_BRIDGE_PLAYER_ALICE_TOKEN=%s\n' "$t" >> /etc/melvor-bridge/env )
+   ```
+
+   `printf` is part of the shell, so the token is in no program's arguments, and it does not show on the screen. Nothing is written if no token was made. The line starts on a line of its own, and a blank line does no harm. Make every token with this same command, so that all have one length.
+
+2. In the editor, set `MELVOR_BRIDGE_PLAYERS=alice`, or add `,alice` to the list that is there, with no spaces.
+
+   With `/status` set up, add `MELVOR_BRIDGE_PLAYER_ALICE_DISCORD=<alice's Discord user id>` too, in this same edit as the name and before the restart. Once the Discord public key is set, the bridge does not start, for anyone, while a listed player has no id.
+
+   ```sh
+   editor /etc/melvor-bridge/env
+   ```
+
+3. Restart, and look at once. A wrong value stops the start, for the owner's alerts too, and the log names the variable.
+
+   ```sh
+   systemctl restart melvor-bridge
+   systemctl status melvor-bridge
+   journalctl -u melvor-bridge -n 20
+   ```
+
+4. Give the token and the `wss://` address to that person privately: never in a channel, a ticket or this repository, and never the owner's token. To read that one line back, which shows the token on the screen:
+
+   ```sh
+   grep '^MELVOR_BRIDGE_PLAYER_ALICE_TOKEN=' /etc/melvor-bridge/env
+   ```
+
+   They put both in the mod's settings file. For `/status`, they also add the application to their own account with its install link.
+
+To remove a player, take the name out of the list (or remove the `MELVOR_BRIDGE_PLAYERS` line when it was the last one), delete the token's line and the `_DISCORD` line, and restart. A `_DISCORD` line of a name that is not listed is not read. Their mod is then refused and keeps trying about once a minute, which shows in the log as `A token was refused.`. A token line with a name that is not in the list is not read.
+
+To replace a leaked token, delete its line, add a new one with the command of step 1 and restart.
+
 ## The log
 
 On the server:

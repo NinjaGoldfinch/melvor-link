@@ -23,6 +23,8 @@ pub enum Alert {
     Refused,
     /// From a connection that is no longer current.
     Stale,
+    /// Of a player whose alerts go nowhere (see [`crate::players`]).
+    Nowhere,
 }
 
 /// An alert that is open: only what is needed to resolve it.
@@ -34,8 +36,111 @@ struct Open {
     character: Option<String>,
 }
 
+/// How a snapshot is kept.
+pub trait Kept {
+    fn keep(data: Value) -> Self;
+}
+
+/// Parsed, ready to be read.
+impl Kept for Value {
+    fn keep(data: Value) -> Self {
+        data
+    }
+}
+
+/// As compact text. A parsed value can take over a hundred times the room.
+impl Kept for String {
+    fn keep(data: Value) -> Self {
+        let mut text = data.to_string();
+        text.shrink_to_fit();
+        text
+    }
+}
+
+/// What the bridge has of every player: which connection is current, and the newest snapshot. It makes no
+/// event for the hub.
+pub struct Latest<S> {
+    connections: u64,
+    current: Option<u64>,
+    snapshot: Option<(S, Duration)>,
+    taken_at: Option<String>,
+    /// None while the last snapshot was null, or before the first one.
+    fresh_at: Option<Duration>,
+}
+
+impl<S> Default for Latest<S> {
+    fn default() -> Self {
+        Latest {
+            connections: 0,
+            current: None,
+            snapshot: None,
+            taken_at: None,
+            fresh_at: None,
+        }
+    }
+}
+
+impl<S: Kept> Latest<S> {
+    /// A good `hello`. It replaces the connection before it. The result is the new one's number.
+    pub fn hello(&mut self) -> u64 {
+        self.connections += 1;
+        self.current = Some(self.connections);
+        self.connections
+    }
+
+    /// True when it was the current connection.
+    pub fn ended(&mut self, connection: u64) -> bool {
+        let was_current = self.is_current(connection);
+        if was_current {
+            self.current = None;
+        }
+        was_current
+    }
+
+    pub fn is_current(&self, connection: u64) -> bool {
+        self.current == Some(connection)
+    }
+
+    pub fn is_connected(&self) -> bool {
+        self.current.is_some()
+    }
+
+    /// Whether the snapshot was fresh. One from a connection that is no longer current is not, and changes
+    /// nothing. None when it is nonsense: not null and without a `taken_at`.
+    pub fn on_snapshot(&mut self, connection: u64, now: Duration, data: Value) -> Option<bool> {
+        if !self.is_current(connection) {
+            return Some(false);
+        }
+        let fresh = if data.is_null() {
+            self.taken_at = None;
+            self.fresh_at = None;
+            true
+        } else {
+            let taken_at = data.get("taken_at")?.as_str()?;
+            // The mod sends its newest snapshot again after reconnecting, even if the game is frozen.
+            let fresh = self.taken_at.as_deref() != Some(taken_at);
+            if fresh {
+                self.taken_at = Some(taken_at.to_owned());
+                self.fresh_at = Some(now);
+            }
+            fresh
+        };
+        self.snapshot = Some((S::keep(data), now));
+        Some(fresh)
+    }
+
+    /// The newest snapshot and when it arrived.
+    pub fn snapshot(&self) -> Option<(&S, Duration)> {
+        self.snapshot.as_ref().map(|(data, at)| (data, *at))
+    }
+
+    /// When the last fresh snapshot came. None while the last one was null, or before the first one.
+    pub fn fresh_at(&self) -> Option<Duration> {
+        self.fresh_at
+    }
+}
+
 struct Connection {
-    number: u64,
     /// The keys it has sent.
     sent: HashSet<String>,
     /// When to resolve what was open before it, and those keys.
@@ -54,16 +159,13 @@ pub struct State {
     gone_after: Duration,
     started: Duration,
     made: u64,
-    connections: u64,
+    latest: Latest<Value>,
+    /// None while there is no current connection.
     connection: Option<Connection>,
     disconnected_at: Option<Duration>,
     /// The mod's ids, oldest first. True: the bridge itself has resolved that alert.
     ids: VecDeque<(String, bool)>,
     open: Vec<Open>,
-    snapshot: Option<(Value, Duration)>,
-    taken_at: Option<String>,
-    /// None while the last snapshot was null, or before the first one.
-    fresh_at: Option<Duration>,
     game: Game,
 }
 
@@ -74,47 +176,45 @@ impl State {
             gone_after,
             started,
             made: 0,
-            connections: 0,
+            latest: Latest::default(),
             connection: None,
             disconnected_at: None,
             ids: VecDeque::new(),
             open: Vec::new(),
-            snapshot: None,
-            taken_at: None,
-            fresh_at: None,
             game: Game::Unsaid,
         }
     }
 
     /// The newest snapshot and when it arrived.
     pub fn snapshot(&self) -> Option<(&Value, Duration)> {
-        self.snapshot.as_ref().map(|(data, at)| (data, *at))
+        self.latest.snapshot()
+    }
+
+    /// When the last fresh snapshot came.
+    pub fn fresh_at(&self) -> Option<Duration> {
+        self.latest.fresh_at()
+    }
+
+    pub fn is_connected(&self) -> bool {
+        self.latest.is_connected()
     }
 
     /// A good `hello`. It replaces the connection before it. The result is the new one's number.
     pub fn hello(&mut self, now: Duration) -> u64 {
-        self.connections += 1;
         let before = self.open.iter().map(|open| open.key.clone()).collect();
         self.connection = Some(Connection {
-            number: self.connections,
             sent: HashSet::new(),
             check: Some((now + REPEAT_WAIT, before)),
         });
         self.disconnected_at = None;
-        self.connections
+        self.latest.hello()
     }
 
     pub fn ended(&mut self, connection: u64, now: Duration) {
-        if self.is_current(connection) {
+        if self.latest.ended(connection) {
             self.connection = None;
             self.disconnected_at = Some(now);
         }
-    }
-
-    fn is_current(&self, connection: u64) -> bool {
-        self.connection
-            .as_ref()
-            .is_some_and(|c| c.number == connection)
     }
 
     /// None when the snapshot is nonsense: not null and without a `taken_at`.
@@ -124,24 +224,7 @@ impl State {
         now: Duration,
         data: Value,
     ) -> Option<Vec<HubEvent>> {
-        if !self.is_current(connection) {
-            return Some(Vec::new());
-        }
-        let fresh = if data.is_null() {
-            self.taken_at = None;
-            self.fresh_at = None;
-            true
-        } else {
-            let taken_at = data.get("taken_at")?.as_str()?;
-            // The mod sends its newest snapshot again after reconnecting, even if the game is frozen.
-            let fresh = self.taken_at.as_deref() != Some(taken_at);
-            if fresh {
-                self.taken_at = Some(taken_at.to_owned());
-                self.fresh_at = Some(now);
-            }
-            fresh
-        };
-        self.snapshot = Some((data, now));
+        let fresh = self.latest.on_snapshot(connection, now, data)?;
         if !fresh || self.game == Game::Running {
             return Some(Vec::new());
         }
@@ -154,7 +237,7 @@ impl State {
     }
 
     pub fn alert(&mut self, connection: u64, data: &Value) -> Alert {
-        if !self.is_current(connection) {
+        if !self.latest.is_current(connection) {
             return Alert::Stale;
         }
         let Some(mut event) = HubEvent::from_mod(data) else {
@@ -199,7 +282,8 @@ impl State {
 
         if self.game != Game::Gone
             && self
-                .fresh_at
+                .latest
+                .fresh_at()
                 .is_some_and(|at| now.saturating_sub(at) >= self.gone_after)
         {
             self.game = Game::Gone;
@@ -252,8 +336,8 @@ impl State {
 
     fn game_event(&mut self, now: Duration, state: &str, title: &str) -> HubEvent {
         let character = self
-            .snapshot
-            .as_ref()
+            .latest
+            .snapshot()
             .and_then(|(data, _)| character(data.get("character")));
         self.own_event(
             now,

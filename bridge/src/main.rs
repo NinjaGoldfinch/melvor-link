@@ -11,7 +11,7 @@ use tokio::signal::unix::{SignalKind, signal};
 
 fn main() -> ExitCode {
     // The default hook prints the panic's message, which can hold received text or a token. `exit`, not
-    // `abort`: a core file would hold both tokens.
+    // `abort`: a core file would hold the tokens.
     std::panic::set_hook(Box::new(|panic| {
         if let Some(at) = panic.location() {
             let _ = writeln!(
@@ -57,7 +57,14 @@ fn start() -> Result<(), String> {
             "melvor-bridge {VERSION} started, listening on {}",
             settings.listen
         ));
-        let bridge = Bridge::new(settings.token, settings.gone_after, started, log);
+        let bridge = Bridge::new(
+            settings.token,
+            settings.players,
+            settings.discord,
+            settings.gone_after,
+            started,
+            log,
+        );
         let hub = HttpHub {
             target: settings.notify,
         };
