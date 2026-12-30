@@ -6,8 +6,15 @@ use serde_json::{Map, Value};
 pub const SERVICE: &str = "melvor-idle-2";
 /// The bridge's own key for `game.gone`. The mod may not use it.
 pub const GAME_KEY: &str = "melvor-idle-2:game";
-/// Seven days: the hub closes an open alert by itself if it is not sent again in that time.
-pub const EXPIRES_IN_SECONDS: u32 = 604800;
+/// Two hours: the hub closes an open alert by itself if it is not sent again in that time. The bridge renews
+/// it while it is open (see [`crate::state::State::renewal`]).
+pub const ALERT_EXPIRES_IN_SECONDS: u32 = 7200;
+/// Seven days, for `game.gone`: nothing renews it, and the game can stay closed for days.
+pub const GAME_EXPIRES_IN_SECONDS: u32 = 604800;
+/// The most an event made from a mod's alert takes as JSON, in bytes.
+pub const MAX_EVENT: usize = 4096;
+/// The hub refuses more. Many small fields also take far more memory than their JSON.
+pub const MAX_FIELDS: usize = 25;
 /// The hub's limit for `id` and `dedupe_key`, in characters.
 pub const MAX_TEXT: usize = 200;
 
@@ -82,7 +89,12 @@ impl HubEvent {
             occurred_at: text("occurred_at")?,
             expires_in_seconds: None,
         };
-        event.expires_in_seconds = event.is_open().then_some(EXPIRES_IN_SECONDS);
+        event.expires_in_seconds = event.is_open().then_some(ALERT_EXPIRES_IN_SECONDS);
+        // The bridge keeps an open one whole, so both are limits on what it holds. They count the event the
+        // hub would get, not what the mod sent.
+        if event.fields.len() > MAX_FIELDS || serde_json::to_vec(&event).ok()?.len() > MAX_EVENT {
+            return None;
+        }
         Some(event)
     }
 

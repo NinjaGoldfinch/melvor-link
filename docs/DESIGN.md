@@ -99,7 +99,9 @@ The numbers in the example are the defaults. All are whole numbers.
 - After connecting: `hello`, the newest snapshot, the open alerts that are not already waiting, then what waits.
 - Only the newest snapshot waits. Alerts wait in order, at most 256, the oldest dropped first; a newer one with the same `dedupe_key` replaces a waiting one. An alert leaves only once its send has finished. At most 16 requests wait, and those of an old connection are forgotten.
 - Connecting and each send get 10 seconds. The keep-alive interval and timeout are both 15 seconds, so a silent bridge is noticed.
-- The first attempt has no pause. Before each later one the limit goes 2, 4, 8 and so on to 60 seconds, and the pause is random between half of it and all of it, never under 2 seconds. It goes back to 2 only after a connection has lasted 60 seconds.
+- The first attempt has no pause. Before each later one the limit goes 8, 16, 32 and 60 seconds, and the pause is random between half of it and all of it. The limit goes back to 8 only after a connection has lasted 60 seconds. The longest pause is 60 seconds, so the bridge's 2 minutes before `/status` calls a game closed, and its 5 minutes before "has stopped", still hold.
+- So the first pause is spread over 4 to 8 seconds, whatever ended the connection, except a refused token. A stopping bridge closes every mod's connection at the same moment, and only 16 connections may be without a good `hello`. With a first pause of always exactly 2 seconds, 16 connections all came back 2.0 seconds after a restart (tried on 2026-12-30, taken from the text of this change's task); the bridge took them all, but with more players or with strangers in those places some would be turned away.
+- A close with status 1001 means that the bridge is stopping. It is logged as `The bridge is restarting. Next attempt in N seconds.` and has the usual pause. Every other close keeps its line. **Assumed**, not yet seen in the game: the tunnel passes the 1001 on. If it does not, the log gives another reason and the mod reconnects all the same.
 - A close with status 1008 means the bridge refused the token; the limit is then 60 seconds. The bridge should keep reading until that close has finished: a dropped TCP connection can lose it.
 - A received message over 64 KB closes the connection.
 - The mod does no closing handshake: it aborts the socket, and the bridge should treat that as normal.
@@ -151,7 +153,7 @@ What is said below under "What it sends to the hub" and "The same alert, and a g
 
 ### Connections
 
-- The WebSocket is at `/`. `GET /healthz` answers JSON, `{"ok":true,"version":"0.3.0"}`, with the bridge's version. With the Discord settings there is also `POST /discord` ([Status in Discord](#status-in-discord)), the only thing over HTTP that shows anything of a snapshot, and only in an answer to a request that Discord signed. There is no other route.
+- The WebSocket is at `/`. `GET /healthz` answers JSON, `{"ok":true,"version":"0.3.1"}`, with the bridge's version. With the Discord settings there is also `POST /discord` ([Status in Discord](#status-in-discord)), the only thing over HTTP that shows anything of a snapshot, and only in an answer to a request that Discord signed. There is no other route.
 - An `Origin` header gets 403. 16 connections may be without a good `hello`; the next gets 503.
 - The HTTP part has 10 seconds, at most 16 KB of headers and no keep-alive, and at most 64 connections are in it. More wait in the system's queue.
 - The `hello` (`v` 1, text, at most 4 KB) must come within 10 seconds of the upgrade. Anything else, or too slow, is closed with 1002; a wrong token with 1008; a replaced mod of the same player with 1000; a player with too many connections with 1013; a stopping bridge with 1001. After a close the bridge reads and drops for at most 5 seconds.
@@ -248,7 +250,7 @@ Assumed, not read: which unit a "character" of those limits is (the bridge count
 
 ### What it sends to the hub
 
-For each alert it builds a new event with `v`, `id`, `service`, `kind`, `severity`, `state`, `dedupe_key`, `title`, `fields` and `occurred_at`, leaving nulls out. An open one with a `dedupe_key` gets `expires_in_seconds` 604800. An alert is dropped when a required key is missing or of the wrong type, `service` is not `melvor-idle-2`, `id` or `dedupe_key` is over 200 characters, `dedupe_key` does not start with `melvor-idle-2:` or is `melvor-idle-2:game`, or `fields` holds a list or an object.
+For each alert it builds a new event with `v`, `id`, `service`, `kind`, `severity`, `state`, `dedupe_key`, `title`, `fields` and `occurred_at`, leaving nulls out. An open one with a `dedupe_key` gets `expires_in_seconds` 7200 ([Renewing open alerts](#renewing-open-alerts)); `game.gone` gets 604800. An alert is dropped when the event made from it has more than 25 entries in `fields` or takes more than 4096 bytes as JSON, when a required key is missing or of the wrong type, `service` is not `melvor-idle-2`, `id` or `dedupe_key` is over 200 characters, `dedupe_key` does not start with `melvor-idle-2:` or is `melvor-idle-2:game`, or `fields` holds a list or an object.
 
 - One event at a time, in order. 256 may wait; a newer one with the same `dedupe_key` replaces a waiting one, and past 256 the oldest is dropped.
 - Each attempt has a connection of its own, follows no redirect and uses no proxy. Only the status and `Retry-After` of the answer are read. The limit was to be 4 KB of the answer, but the smallest read buffer of hyper is 8 KB, so up to that can reach memory.
@@ -262,6 +264,39 @@ Read in `ninja-notify`'s code (commit 5bbcad2), not assumed:
 - `id`, `title` and `dedupe_key` are 1 to 200 characters; `kind` at most 100; at most 25 fields, each a string, a number or a boolean; a field whose name ends in `_at` holds an RFC 3339 time. It ignores top-level keys it does not know, so copying only the listed keys is what keeps `body`, `quote`, `url` and `needs_action` out.
 - It checks in this order: size (413), token (401), rate (429), contract (400), service (403). The rate is a burst of 120, then 2 a second.
 - An incident is one `service` and `dedupe_key`. An id it has seen changes nothing, not even the expiry. A `resolved` with nothing open is stored; it pushes nothing to ntfy or to a Discord route of mode `incident` or `ticket`, but a route of mode `post` posts it.
+- An open event with a new id and the `dedupe_key` of an open incident moves the expiry. It posts and pushes nothing where that incident already has its message, on an ntfy route or a Discord route of mode `incident` or `ticket`. An open event whose incident has expired or was resolved opens a new incident, with a new message.
+
+Read in `ninja-notify`'s code (commit 5bbcad2: `incidents.rs`, `outbox.rs`, `contract.rs`) and tried against that code by the reviewer of the renewal's plan, on 2026-12-31:
+
+- The expiry counts from the moment the hub receives an event; `occurred_at` plays no part. Tried: nine renewals 20 minutes apart, each with the first event's `occurred_at`, each moved the expiry to 2 hours after itself, and the incident closed exactly 2 hours after the last one.
+- A renewal sets the expiry anew also for an incident that was opened with 604800. So the first renewal after the deploy shortens an alert from before it to 2 hours.
+- An id the hub has seen changes nothing, also after its incident has closed. The next renewal then opens a new incident with a new message.
+- A renewal posts nothing on ntfy or on a Discord route of mode `incident` or `ticket` only where the incident's first message there was sent or still waits. Where it failed for good, was held by a silence or by the hourly limit, or was found to be gone, the renewal posts the alert there. Tried for each of the three.
+- On a route of mode `post` or `thread` every renewal is posted, and `thread` also edits its first message. On a route of mode `board` it causes one edit of the board and no new message.
+- The hub stores each renewal as an event and keeps it for `keep_events_days`, 90 in the hub's example: 72 a day for each alert that stays open.
+- An acknowledgement stays through a renewal. The hub has no command that closes an incident.
+- An event with more than 25 entries in `fields` is answered with 400 (`FIELDS_MAX`).
+
+### Renewing open alerts
+
+**Proposed.** The open alerts are in the bridge's memory only, so a restart can forget one. `ninja-notify` keeps them in a database and closes one that is not sent again within its `expires_in_seconds`. So the bridge keeps no copy on disk: the time is short, and an open alert is renewed.
+
+- An open alert of the owner's goes out with `expires_in_seconds` 7200 (2 hours).
+- When 20 minutes have passed since the bridge last passed it on and it is still open, the one-second tick passes it on again: the same event with a new id of the bridge's, and every other value unchanged, `occurred_at` included. So its title and `fields`, such as a quantity left, are those of the time it opened or got worse. A repeat of the mod's that is not passed on does not count.
+- At most one renewal for each tick, the one passed on longest ago first.
+- Every alert with a `dedupe_key` is renewed, whatever its `kind`. One that got worse is renewed with its newest event. One that was resolved, by the mod or by the bridge, is not renewed.
+- `game.gone` keeps 604800 and is not renewed: the game can stay closed for days. Another player's alert never reaches the hub.
+- A renewal's id does not count as one of the mod's: the mod's own id still decides whether an alert was taken before.
+- A renewal goes through the same queue, and the log says `Renewed <kind>.`.
+
+### What a restart does
+
+**Proposed.**
+
+- On SIGTERM the bridge refuses new connections, closes each mod's with 1001, and has 5 seconds to send what waits (read in `bridge/src/server.rs`).
+- Tried on 2026-12-30 (taken from the text of the renewal's task) with the mod's real connection code and the real bridge on one computer: the bridge ended within 10 ms, the mod saw the close, came back after its pause and sent its open alerts again with the same ids. An alert that was resolved while the bridge was down arrived afterwards.
+- Tried on 2026-12-30 with 50 ms of delay each way (taken from the text of the renewal's task): what the mod sent in about the last 0.1 seconds before the close was lost.
+- `/status` has nothing to show until the mod is back, and the last activity it keeps for a closed game is gone too. With the game closed it then answers that nothing has come since the bridge started (read in `bridge/src/status.rs`).
 
 ### The same alert, and a game that goes
 
@@ -277,10 +312,16 @@ Read in `ninja-notify`'s code (commit 5bbcad2), not assumed:
 - Somebody can fill the 16 places and delay the alerts. There is no limit for each address, because every client comes from 127.0.0.1. A connection without the token lasts at most about 25 seconds (10 for HTTP, 10 for `hello`, 5 to close), and can be opened again.
 - Whoever fills the places for the set time makes the bridge report "has stopped" and resolve the open alerts.
 - What still waits 5 seconds after SIGTERM is lost.
-- An alert dropped from a full queue is not sent again.
-- Open alerts past 256 are passed on, but the bridge never resolves them.
-- The hub closes an alert that stays open for over 7 days.
-- If the bridge resolved an alert and then restarted, the mod's repeat has an id the hub knows, so it is dropped.
+- An alert dropped from a full queue is not sent again, unless it is still open: then its renewal sends it.
+- Open alerts past 256 are passed on, but the bridge never resolves or renews them, so the hub closes them after 2 hours.
+- An alert that nobody reports any more, as after a restart with the game closed or a lost "resolved", closes by itself within 2 hours.
+- An alert that the bridge resolved before a restart, and that is still open in the game, comes back with its next renewal, at most about 20 minutes later.
+- A bridge or hub that is down for over 2 hours lets open alerts expire, and they are then posted once more. A shorter time can be enough: the last renewal can be 20 minutes old when the bridge stops, the mod's repeat does not move the expiry, and the next renewal comes 20 minutes after that repeat. So from about 80 minutes without the bridge, or about 100 without the hub, an alert can expire.
+- A death sent as the connection breaks can still be lost.
+- If the game closes around a restart, "has stopped" is not sent.
+- An alert that the hub answers with 400 stays open in the bridge, and is tried and logged again every 20 minutes.
+- The `Renewed` lines are not limited: three an hour for each open alert.
+- The kept events of 256 open alerts, each just under 4096 bytes of JSON with 25 fields, take about 1.7 MB (measured by `bridge/tests/memory.rs` on the build machine, 2026-12-30). The queue can hold as much again. The limit is measured with the mod's id, and a renewal's id can be about 40 bytes longer.
 - Two mods with the same token, so of one player, keep replacing each other. Those of different players do not.
 - A player whose token leaks can have their status faked, and nothing else.
 - The players' state is lost at a restart, as the owner's is.

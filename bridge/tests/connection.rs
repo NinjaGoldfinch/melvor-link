@@ -725,6 +725,57 @@ async fn a_thirty_second_check_after_reconnecting() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn an_open_alert_of_the_owners_is_renewed() {
+    let rig = Rig::with(&ALICE);
+    let mut owner = rig.connect().await;
+    let mut alice = rig.connect_as(ALICE_TOKEN).await;
+    send(&mut owner, food("a:food:1")).await;
+    send(&mut alice, event(alert("b:bank:1", "bank", "open"))).await;
+    tokio::join!(stay(&mut owner, 1300), stay(&mut alice, 1300));
+
+    let mut posts = rig.posts();
+    assert_eq!(posts.len(), 2);
+    assert_ne!(posts[0]["id"], posts[1]["id"]);
+    for post in &mut posts {
+        assert_eq!(post["expires_in_seconds"], 7200);
+        post.as_object_mut().unwrap().remove("id");
+    }
+    assert_eq!(posts[0], posts[1]);
+    assert_eq!(rig.count("Passed on combat.food_low (open)."), 1);
+    assert_eq!(rig.count("Renewed combat.food_low."), 1);
+    assert_eq!(rig.count("Renewed"), 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn many_due_at_once_are_renewed_one_for_each_tick() {
+    let rig = Rig::new();
+    let mut mod_ = rig.connect().await;
+    for number in 0..30 {
+        let data = alert(&format!("a:x:{number}"), &format!("n{number}"), "open");
+        send(&mut mod_, event(data)).await;
+    }
+    stay(&mut mod_, 1195).await;
+    assert_eq!(rig.count("Renewed"), 0);
+    stay(&mut mod_, 15).await;
+    let renewed = rig.count("Renewed");
+    assert!((1..30).contains(&renewed), "{renewed}");
+    stay(&mut mod_, 30).await;
+    assert_eq!(rig.count("Renewed"), 30);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_renewal_does_not_log_what_is_no_kind() {
+    let rig = Rig::new();
+    let mut mod_ = rig.connect().await;
+    let mut data = alert("a:food:1", "food", "open");
+    data["kind"] = json!("combat.food\nnonsense");
+    send(&mut mod_, event(data)).await;
+    stay(&mut mod_, 1300).await;
+    assert_eq!(rig.posts().len(), 2);
+    assert_eq!(rig.count("Renewed other."), 1);
+}
+
+#[tokio::test(start_paused = true)]
 async fn stopping_closes_with_1001_and_empties_the_queue() {
     let mut rig = Rig::new();
     let mut mod_ = rig.connect().await;

@@ -13,6 +13,8 @@ Statuses are as in docs/DESIGN.md. The numbers in task 1 are **Proposed**: they 
 - [x] The bridge serves several players, each with a token of their own. Only the owner's alerts reach `ninja-notify`
 - [x] Action supplies in the snapshot, translated supply names, and the `supply` alert
 - [x] `/status` has the owner's new layout with emojis, and says what was last done when the game is closed
+- [x] Open alerts expire at the hub after 2 hours and the bridge renews them, so that a restart leaves none behind
+- [x] The mods' reconnects are spread over 4 to 8 seconds, and the log says when the bridge restarts
 
 ## 1. Mod: alerts
 
@@ -69,7 +71,7 @@ The mod decides when something needs the owner, and writes each alert to its log
 
 - [x] Where alerts go is a part that can be swapped, with the bridge as the first. A Discord webhook may come later
 - [x] One task owns the socket's sends, through a bounded queue that never blocks the game
-- [x] Reconnect with a growing, partly random pause from 2 to 60 seconds, then send a fresh snapshot and the alerts that are still open
+- [x] Reconnect with a growing, partly random pause from 4 to 60 seconds, then send a fresh snapshot and the alerts that are still open
 - [x] KeepAliveTimeout is set, and a read is always pending
 - [x] A settings file: address, token, and the numbers of task 1. An unknown key is an error in the log, and the rest of the file still counts
 - [x] The plugin uses it, and answers `status.get`
