@@ -4,8 +4,8 @@ mod common;
 
 use axum::http::{HeaderMap, HeaderValue, StatusCode};
 use common::{
-    ALICE_ID, ALICE_TOKEN, MOD_TOKEN, OWNER_ID, SIGNED_AT, answer_text, command, marked_snapshot,
-    markers, sign, signing_key,
+    ALICE_ID, ALICE_TOKEN, MOD_TOKEN, OWNER_ID, SIGNED_AT, answer_embed, answer_text, command,
+    example, marked_snapshot, markers, sign, signing_key,
 };
 use ed25519_dalek::{Signer, SigningKey, VerifyingKey};
 use melvor_bridge::Token;
@@ -18,6 +18,11 @@ use serde_json::{Value, json};
 use std::time::Duration;
 
 const UNKNOWN_ID: &str = "333333333333333333";
+/// The bridge's start, so that the rig's first snapshot comes at 2026-12-28T17:30:01Z.
+const STARTED: Duration = Duration::from_secs(1_798_478_901);
+const GREY: u64 = 0x80848E;
+const ORANGE: u64 = 0xF0A020;
+const GREEN: u64 = 0x3BA55D;
 
 struct Rig {
     discord: Discord,
@@ -33,7 +38,7 @@ impl Rig {
             token: Token::new(ALICE_TOKEN),
         };
         let roster = Roster::new(Token::new(MOD_TOKEN), vec![alice]);
-        let players = Players::new(&roster, Duration::from_secs(300), Duration::ZERO);
+        let players = Players::new(&roster, Duration::from_secs(300), STARTED);
         let id = |text: &str| text.parse().unwrap();
         Rig {
             discord: Discord {
@@ -82,6 +87,11 @@ impl Rig {
         let body = answer.body.unwrap();
         answer_text(&body);
         body
+    }
+
+    /// The embed that answers a command.
+    fn embed(&self, command: &Value) -> Value {
+        answer_embed(&self.whole(command))
     }
 
     /// The text that answers a command.
@@ -254,6 +264,11 @@ fn a_user_who_is_no_player_learns_nothing() {
             let answer = rig.signed(body.as_bytes());
             assert_eq!(answer.line, Some(UNKNOWN_USER));
             let body = answer.body.unwrap();
+            // The whole body, to the letter.
+            assert_eq!(
+                body,
+                r#"{"data":{"allowed_mentions":{"parse":[]},"embeds":[{"description":"You are not set up to use this command."}],"flags":64},"type":4}"#
+            );
             assert_eq!(answer_text(&body), NOT_SET_UP);
             bodies.push(body);
         }
@@ -338,41 +353,288 @@ fn the_same_snapshot_after_a_reconnect_is_not_new() {
     for (name, asked) in [("owner", &owner), ("alice", &alice)] {
         let second = rig.connect(name);
         rig.snapshot(second, marked_snapshot("Owner"));
-        let text = rig.ask(asked);
+        let embed = rig.embed(asked);
+        let text = embed["description"].as_str().unwrap();
         assert!(text.starts_with("No news from the game for 10 minutes."));
-        assert!(text.ends_with("Updated 10 minutes ago."));
+        assert_eq!(embed["timestamp"], "2026-12-28T17:30:01.000Z");
         rig.players.ended(second, rig.now);
         rig.snapshot(second, Value::Null);
-        assert!(rig.ask(asked).starts_with("No news"));
+        assert_eq!(rig.embed(asked)["title"], "\u{1f4a4} The game is closed");
     }
 }
 
-/// Every age here is 3 seconds, so only the connection decides what is said of the news.
+/// An answer as it is sent, around one embed.
+fn around(embed: Value) -> Value {
+    json!({
+        "type": 4,
+        "data": { "flags": 64, "allowed_mentions": { "parse": [] }, "embeds": [embed] },
+    })
+}
+
+/// What the owner is answered 3 seconds after the snapshot came.
+fn answered(data: Value) -> Value {
+    let mut rig = Rig::new();
+    let connection = rig.connect("owner");
+    rig.snapshot(connection, data);
+    rig.now += Duration::from_secs(3);
+    serde_json::from_str(&rig.whole(&command(OWNER_ID, true))).unwrap()
+}
+
 #[test]
-fn whether_the_mod_is_connected_is_said() {
+fn the_example_of_hunting_in_full() {
+    let data = json!({
+        "taken_at": "t1",
+        "character": "NinjaGoldfinch",
+        "action": {
+            "skill_id": "MelvorBase:Hunting",
+            "target": "Wild Wolf",
+            "skills": [{
+                "id": "MelvorBase:Hunting", "name": "Hunting", "level": 81,
+                "xp_into_level": 75, "xp_to_next_level": 25, "xp_per_hour": 25455,
+                "next_level_at": "2026-12-28T19:30:01Z",
+            }],
+            "supplies": [{
+                "id": "MelvorBase:ReinforcedSnare", "name": "Reinforced Snare", "kind": "item",
+                "quantity": 637, "runs_out_at": "2026-12-28T21:30:01Z",
+            }],
+        },
+        "farming": {
+            "ready": 0, "growing": 17, "empty": 9, "next_ready_at": "2026-12-28T18:10:00Z",
+        },
+        "bank": { "used": 221, "max": 2305 },
+    });
+    let description = "\
+**Level 81** \u{25b0}\u{25b0}\u{25b0}\u{25b0}\u{25b0}\u{25b0}\u{25b0}\u{25b1}\u{25b1}\u{25b1} 75%
+25,455 XP an hour, level 82 <t:1798486201:R>
+
+\u{1faa4} Reinforced Snare: 637 left, runs out <t:1798493401:R>
+\u{1f331} Farm: 17 growing, 9 empty, next ready <t:1798481400:R>
+\u{1f392} Bank: 221 of 2,305";
+    assert_eq!(
+        answered(data),
+        around(json!({
+            "author": { "name": "NinjaGoldfinch" },
+            "title": "\u{1f3f9} Hunting: Wild Wolf",
+            "description": description,
+            "color": GREEN,
+            "footer": { "text": "Last update from the game" },
+            "timestamp": "2026-12-28T17:30:01.000Z",
+        }))
+    );
+}
+
+#[test]
+fn the_example_of_a_fight_in_full() {
+    let skill = |name: &str, level: u64, percent: u64, rate: u64, at: &str| {
+        json!({
+            "id": format!("MelvorBase:{name}"), "name": name, "level": level,
+            "xp_into_level": percent, "xp_to_next_level": 100 - percent,
+            "xp_per_hour": rate, "next_level_at": at,
+        })
+    };
+    let supply = |name: &str, quantity: u64, at: &str| {
+        json!({
+            "id": format!("MelvorBase:{}", name.replace(' ', "")), "name": name,
+            "quantity": quantity, "runs_out_at": at,
+        })
+    };
+    let mut prayer = supply("Prayer Points", 5300, "2026-12-28T20:30:01Z");
+    prayer["kind"] = json!("currency");
+    let data = json!({
+        "taken_at": "t1",
+        "character": "NinjaGoldfinch",
+        "action": {
+            "skill_id": "MelvorBase:Combat",
+            "target": "Black Knight",
+            "skills": [
+                skill("Magic", 72, 41, 18200, "2026-12-28T18:30:01Z"),
+                skill("Hitpoints", 70, 66, 6060, "2026-12-28T22:30:01Z"),
+            ],
+            "supplies": [prayer],
+        },
+        "combat": {
+            "hp": 310, "max_hp": 420,
+            "food": supply("Cooked Trout", 212, "2026-12-28T18:30:01Z"),
+            "spell": { "runes": [
+                supply("Air Rune", 9400, "2026-12-28T19:30:01Z"),
+                supply("Fire Rune", 1150, "2026-12-28T17:50:01Z"),
+            ] },
+        },
+        "farming": { "ready": 4, "growing": 13, "empty": 0, "next_ready_at": null },
+        "bank": { "used": 221, "max": 2305 },
+    });
+    let description = "\
+\u{2764}\u{fe0f} Health: 310 of 420
+
+**Magic 72** \u{25b0}\u{25b0}\u{25b0}\u{25b0}\u{25b1}\u{25b1}\u{25b1}\u{25b1}\u{25b1}\u{25b1} 41%
+18,200 XP an hour, level 73 <t:1798482601:R>
+**Hitpoints 70** \u{25b0}\u{25b0}\u{25b0}\u{25b0}\u{25b0}\u{25b0}\u{25b1}\u{25b1}\u{25b1}\u{25b1} 66%
+6,060 XP an hour, level 71 <t:1798497001:R>
+
+**Runs out first**
+\u{26a0}\u{fe0f} Fire Rune: 1,150 left, <t:1798480201:R>
+\u{1f356} Cooked Trout: 212 left, <t:1798482601:R>
+\u{1f52e} Air Rune: 9,400 left, <t:1798486201:R>
+\u{1f64f} Prayer Points: 5,300 left, <t:1798489801:R>
+
+\u{1f331} Farm: **4 ready**, 13 growing
+\u{1f392} Bank: 221 of 2,305";
+    assert_eq!(
+        answered(data),
+        around(json!({
+            "author": { "name": "NinjaGoldfinch" },
+            "title": "\u{2694}\u{fe0f} Fighting: Black Knight",
+            "description": description,
+            "color": ORANGE,
+            "footer": { "text": "Last update from the game" },
+            "timestamp": "2026-12-28T17:30:01.000Z",
+        }))
+    );
+}
+
+/// The contract's example without what a newer mod added.
+#[test]
+fn an_old_mods_snapshot_in_full() {
+    let mut data = example("snapshot.json")["data"].clone();
+    data["action"].as_object_mut().unwrap().remove("supplies");
+    for pointer in [
+        "/combat/food",
+        "/combat/ammo",
+        "/combat/spell/runes/0",
+        "/combat/spell/runes/1",
+    ] {
+        let supply = data.pointer_mut(pointer).unwrap();
+        supply.as_object_mut().unwrap().remove("name");
+    }
+    let description = "\
+\u{2764}\u{fe0f} Health: 310 of 420
+
+**Example Skill 62** \u{25b0}\u{25b0}\u{25b0}\u{25b0}\u{25b0}\u{25b0}\u{25b1}\u{25b1}\u{25b1}\u{25b1} 67%
+36,000 XP an hour, level 63 <t:1798479601:R>
+**Example Mastered Skill 99**
+12,000 XP an hour
+
+**Runs out first**
+\u{26a0}\u{fe0f} ExampleAirRune: 2,000 left, <t:1798480201:R>
+\u{26a0}\u{fe0f} ExampleFood: 18 left, <t:1798480801:R>
+\u{1f3f9} ExampleArrows: 640 left, <t:1798481401:R>
+\u{1f52e} ExampleMindRune: 1,500 left, <t:1798482601:R>
+
+\u{1f331} Farm: **2 ready**, 4 growing, next ready <t:1798481400:R>
+\u{1f392} Bank: 180 of 200";
+    assert_eq!(
+        answered(data),
+        around(json!({
+            "author": { "name": "ExampleCharacter" },
+            "title": "\u{2694}\u{fe0f} Fighting: Example Enemy",
+            "description": description,
+            "color": ORANGE,
+            "footer": { "text": "Last update from the game" },
+            "timestamp": "2026-12-28T17:30:01.000Z",
+        }))
+    );
+}
+
+/// Every state, for the owner and for another player.
+#[test]
+fn no_news_and_a_closed_game() {
     for (name, user) in [("owner", OWNER_ID), ("alice", ALICE_ID)] {
         let asked = command(user, false);
-        let mut rig = Rig::new();
-        let connection = rig.connect(name);
-        rig.snapshot(connection, marked_snapshot("Owner"));
-        rig.now += Duration::from_secs(3);
-        let text = rig.ask(&asked);
-        assert!(!text.contains("No news"), "{name}: {text}");
-        rig.players.ended(connection, rig.now);
-        let text = rig.ask(&asked);
-        assert!(
-            text.starts_with("No news from the game for 3 seconds."),
-            "{name}: {text}"
-        );
+        let [hero, foe, ..] = markers("Own");
+        let title = |rig: &Rig| rig.embed(&asked)["title"].as_str().unwrap().to_owned();
+        let layout = format!("\u{1f3ae} {foe}");
 
+        // Nothing since the start, then a null as the first message.
+        let mut rig = Rig::new();
+        assert_eq!(
+            rig.embed(&asked),
+            json!({
+                "description": "Nothing has come from the game since the bridge started.",
+                "color": GREY,
+            })
+        );
         let connection = rig.connect(name);
         rig.snapshot(connection, Value::Null);
         assert_eq!(
-            rig.ask(&asked),
-            "The game is running, but no character is open.",
-            "{name}"
+            rig.embed(&asked),
+            json!({ "title": "\u{1f4a4} No character is open", "color": GREEN })
         );
         rig.players.ended(connection, rig.now);
-        assert_eq!(rig.ask(&asked), "The game is not connected.", "{name}");
+        assert_eq!(
+            rig.embed(&asked),
+            json!({ "title": "\u{1f4a4} The game is closed", "color": GREY })
+        );
+
+        // Connected: 30 and 31 seconds.
+        let connection = rig.connect(name);
+        rig.snapshot(connection, marked_snapshot("Own"));
+        let came = rig.now;
+        rig.now = came + Duration::from_secs(30);
+        assert!(!rig.ask(&asked).contains("No news"), "{name}");
+        rig.now = came + Duration::from_secs(31);
+        assert!(
+            rig.ask(&asked)
+                .starts_with("No news from the game for 31 seconds.")
+        );
+        assert_eq!(title(&rig), layout);
+
+        // Not connected: 2 minutes and one second more.
+        rig.players.ended(connection, rig.now);
+        rig.now = came + Duration::from_secs(120);
+        assert_eq!(title(&rig), layout);
+        assert_eq!(rig.embed(&asked)["color"], GREY);
+        rig.now = came + Duration::from_secs(121);
+        let kept = json!({
+            "author": { "name": hero },
+            "title": "\u{1f4a4} The game is closed",
+            "description": format!("Last seen <t:1798479001:R>\nLast activity: {foe}"),
+            "color": GREY,
+            "footer": { "text": "Last update from the game" },
+            "timestamp": "2026-12-28T17:30:01.000Z",
+        });
+        assert_eq!(rig.embed(&asked), kept, "{name}");
+
+        // A null after a snapshot keeps the last activity.
+        let connection = rig.connect(name);
+        rig.snapshot(connection, Value::Null);
+        let mut open = kept.clone();
+        open["title"] = json!("\u{1f4a4} No character is open");
+        open["color"] = json!(GREEN);
+        assert_eq!(rig.embed(&asked), open, "{name}");
+        rig.players.ended(connection, rig.now);
+        assert_eq!(rig.embed(&asked), kept, "{name}");
+    }
+}
+
+#[test]
+fn a_last_activity_is_never_shown_to_another() {
+    let users = [(OWNER_ID, "owner", "Owner"), (ALICE_ID, "alice", "Alice")];
+    let mut rig = Rig::new();
+    let connections = users.map(|(_, name, who)| {
+        let connection = rig.connect(name);
+        rig.snapshot(connection, marked_snapshot(who));
+        rig.snapshot(connection, Value::Null);
+        connection
+    });
+    for (title, connected) in [
+        ("\u{1f4a4} No character is open", true),
+        ("\u{1f4a4} The game is closed", false),
+    ] {
+        if !connected {
+            for connection in connections {
+                rig.players.ended(connection, rig.now);
+            }
+        }
+        for ((user, _, who), (.., other)) in users.iter().zip(users.iter().rev()) {
+            let embed = rig.embed(&command(user, true));
+            let [hero, foe, ..] = markers(who);
+            assert_eq!(embed["title"], title);
+            assert_eq!(embed["author"]["name"], hero);
+            let text = embed["description"].as_str().unwrap();
+            assert!(text.ends_with(&format!("\nLast activity: {foe}")), "{text}");
+            for marker in markers(other) {
+                assert!(!embed.to_string().contains(&marker), "{embed}");
+            }
+        }
     }
 }

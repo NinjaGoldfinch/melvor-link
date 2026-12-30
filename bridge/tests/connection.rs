@@ -1042,7 +1042,7 @@ async fn discord_takes_no_place_and_disturbs_nothing() {
     }
     assert_eq!(rig.status(None).await, 503);
     for _ in 0..3 {
-        assert!(asked(&rig, OWNER_ID).await.contains("OwnerHero"));
+        assert!(asked(&rig, OWNER_ID).await.contains("OwnerFood"));
     }
     let alice = asked(&rig, ALICE_ID).await;
     assert_eq!(

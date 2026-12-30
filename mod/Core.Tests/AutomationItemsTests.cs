@@ -101,4 +101,21 @@ public class AutomationItemsTests
         // Once no plot is empty, it is dropped.
         Assert.Empty(items.Update([new AutomationReading("wine", 3, 0, StepCost: 5)], 0, Noon.AddSeconds(10)));
     }
+
+    [Fact]
+    public void NameIsKeptWhileHeldInTheList()
+    {
+        var items = new AutomationItems();
+        Assert.Equal(
+            [new Supply("wine", 0, Noon, "Example Wine")],
+            items.Update([new AutomationReading("wine", 0, 10, Name: "Example Wine")], 1, Noon));
+
+        Assert.Equal(
+            [new Supply("wine", 0, null, "Example Wine")],
+            items.Update([], 1, Noon.AddSeconds(5)));
+
+        Assert.Equal(
+            [new Supply("wine", 50, null, "Example Wine")],
+            items.Update([new AutomationReading("wine", 50, 0, Name: "Example Wine")], 1, Noon.AddSeconds(10)));
+    }
 }

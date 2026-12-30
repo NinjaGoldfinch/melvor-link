@@ -40,6 +40,8 @@ public class MessagesTests
     [InlineData("food-low-event.json", 1042)]
     [InlineData("food-resolved-event.json", 1044)]
     [InlineData("death-event.json", 1045)]
+    [InlineData("supply-low-event.json", 1048)]
+    [InlineData("supply-resolved-event.json", 1049)]
     public void AnEventCarriesTheAlert(string name, int number)
     {
         JsonElement example = Example(name);

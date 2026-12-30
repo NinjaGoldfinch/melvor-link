@@ -1,7 +1,8 @@
 namespace MelvorLink.Core;
 
 /// <summary>One farming automation item reading: bank quantity, estimated daily use, and highest cost per step.</summary>
-public readonly record struct AutomationReading(string Id, int Quantity, double PerDay, int StepCost = 1);
+public readonly record struct AutomationReading(
+    string Id, int Quantity, double PerDay, int StepCost = 1, string? Name = null);
 
 /// <summary>
 /// Tracks farming automation items per opened character and computes when each runs out.
@@ -13,8 +14,8 @@ public sealed class AutomationItems
 {
     static readonly TimeSpan Furthest = TimeSpan.FromDays(36525);
 
-    readonly Dictionary<string, (int Quantity, bool UsedUp)> _active = new(StringComparer.Ordinal);
-    readonly Dictionary<string, int> _held = new(StringComparer.Ordinal);
+    readonly Dictionary<string, (int Quantity, bool UsedUp, string? Name)> _active = new(StringComparer.Ordinal);
+    readonly Dictionary<string, (int Quantity, string? Name)> _held = new(StringComparer.Ordinal);
 
     public IReadOnlyList<Supply> Update(IEnumerable<AutomationReading> readings, int emptyPlots, DateTimeOffset now)
     {
@@ -22,30 +23,30 @@ public sealed class AutomationItems
         foreach (AutomationReading reading in readings) byId[reading.Id] = reading;
 
         var result = new List<Supply>();
-        var nextActive = new Dictionary<string, (int Quantity, bool UsedUp)>(StringComparer.Ordinal);
+        var nextActive = new Dictionary<string, (int Quantity, bool UsedUp, string? Name)>(StringComparer.Ordinal);
 
         foreach (AutomationReading r in byId.Values)
         {
             if (r.PerDay <= 0) continue;
             bool usedUp = IsUsedUp(r.Quantity, r.StepCost);
-            nextActive[r.Id] = (r.Quantity, usedUp);
+            nextActive[r.Id] = (r.Quantity, usedUp, r.Name);
             _held.Remove(r.Id);
 
             DateTimeOffset runsOutAt = usedUp ? now : RunsOutAt(now, r.Quantity, r.PerDay);
-            result.Add(new Supply(r.Id, r.Quantity, runsOutAt));
+            result.Add(new Supply(r.Id, r.Quantity, runsOutAt, r.Name));
         }
 
-        foreach ((string id, (int prevQuantity, bool prevUsedUp)) in _active)
+        foreach ((string id, (int prevQuantity, bool prevUsedUp, string? prevName)) in _active)
         {
             if (nextActive.ContainsKey(id) || emptyPlots <= 0) continue;
 
             if (byId.TryGetValue(id, out AutomationReading r))
             {
-                if (IsUsedUp(r.Quantity, r.StepCost)) _held[id] = r.Quantity;
+                if (IsUsedUp(r.Quantity, r.StepCost)) _held[id] = (r.Quantity, r.Name ?? prevName);
             }
             else if (prevUsedUp)
             {
-                _held[id] = prevQuantity;
+                _held[id] = (prevQuantity, prevName);
             }
         }
 
@@ -60,8 +61,10 @@ public sealed class AutomationItems
         {
             foreach (string id in _held.Keys.ToList())
             {
-                if (byId.TryGetValue(id, out AutomationReading r)) _held[id] = r.Quantity;
-                result.Add(new Supply(id, _held[id], null));
+                if (byId.TryGetValue(id, out AutomationReading r))
+                    _held[id] = (r.Quantity, r.Name ?? _held[id].Name);
+                (int quantity, string? name) = _held[id];
+                result.Add(new Supply(id, quantity, null, name));
             }
         }
 

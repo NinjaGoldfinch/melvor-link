@@ -22,20 +22,24 @@ internal sealed class GameReader
     public Snapshot Read(Game game)
     {
         DateTimeOffset now = DateTimeOffset.Now;
-        return new Snapshot(now, "running", game.CharacterName, Action(game, now), Combat(game), Farming(game, now), Ranching(game, now), Bank(game));
+        CombatInfo? combat = Combat(game);
+        return new Snapshot(now, "running", game.CharacterName, Action(game, now, combat), combat, Farming(game, now), Ranching(game, now), Bank(game));
     }
 
     public static T? Entity<T>(Game game, string id) where T : GameEntity =>
         game.Entities.TryGetObjectById(id, out GameEntity? entity) ? entity as T : null;
 
-    static ActionInfo? Action(Game game, DateTimeOffset now) =>
-        game.ActionManager.ActiveActions.LastOrDefault() is { } action
-            ? new ActionInfo(action.Entity.Id, action.CurrentDescription?.DisplayName.Text ?? "", Skills(action.Entity, now))
-            : null;
-
-    static IReadOnlyList<SkillInfo>? Skills(GameEntity entity, DateTimeOffset now)
+    static ActionInfo? Action(Game game, DateTimeOffset now, CombatInfo? combat)
     {
-        if (entity is not ITrackedEntity { Tracker: { } tracker }) return null;
+        if (game.ActionManager.ActiveActions.LastOrDefault() is not { } action) return null;
+        (IReadOnlyList<SkillInfo>? skills, IReadOnlyList<UsedSupply>? supplies) = Tracked(action.Entity, now, combat);
+        return new ActionInfo(action.Entity.Id, action.CurrentDescription?.DisplayName.Text ?? "", skills, supplies);
+    }
+
+    static (IReadOnlyList<SkillInfo>? Skills, IReadOnlyList<UsedSupply>? Supplies) Tracked(
+        GameEntity entity, DateTimeOffset now, CombatInfo? combat)
+    {
+        if (entity is not ITrackedEntity { Tracker: { } tracker }) return (null, null);
 
         double shortestMs = LevelProgress.ShortestPeriod.TotalMilliseconds;
         var period = tracker.Periods.FirstOrDefault(p => p.CycleDuration >= shortestMs);
@@ -43,14 +47,15 @@ internal sealed class GameReader
             ? tracker.GetSampleRangeForDescription(desc, period)
             : default;
         bool hasRange = period != null && tracker.ActionDescription != null && range.Min >= 0 && range.Max > range.Min;
+        TimeSpan samplePeriod = period != null ? TimeSpan.FromMilliseconds(period.SamplePeriod) : TimeSpan.Zero;
 
-        var readings = new List<SkillReading>();
+        var skillReadings = new List<SkillReading>();
         foreach (var component in tracker.TrackedExperience)
         {
             IReadOnlyList<double> samples = hasRange && period!.Experience.TryGetValue(component, out var raw)
                 ? raw.Skip(range.Min).Take(range.Max - range.Min).Select(x => (double)x).ToList()
                 : [];
-            readings.Add(new SkillReading(
+            skillReadings.Add(new SkillReading(
                 component.Entity.Id,
                 component.Entity.DisplayName.Text,
                 component.Level,
@@ -60,8 +65,51 @@ internal sealed class GameReader
                 samples));
         }
 
-        TimeSpan samplePeriod = period != null ? TimeSpan.FromMilliseconds(period.SamplePeriod) : TimeSpan.Zero;
-        return LevelProgress.Skills(now, samplePeriod, readings);
+        var supplyReadings = new List<SupplyReading>();
+        if (hasRange)
+        {
+            var inventory = tracker.TrackedInventories.FirstOrDefault();
+            if (inventory != null)
+            {
+                foreach (var (item, raw) in period!.Items)
+                {
+                    supplyReadings.Add(new SupplyReading(
+                        item.Id,
+                        item.DisplayName.GetPluralText(1),
+                        "item",
+                        inventory.GetQuantity(item),
+                        raw.Skip(range.Min).Take(range.Max - range.Min).Select(x => (long)x).ToList()));
+                }
+            }
+
+            foreach (var (item, raw) in period!.Equipables)
+            {
+                supplyReadings.Add(new SupplyReading(
+                    item.Id,
+                    item.DisplayName.GetPluralText(1),
+                    "item",
+                    tracker.GetEquipableQuantity(item),
+                    raw.Skip(range.Min).Take(range.Max - range.Min).Select(x => (long)x).ToList()));
+            }
+
+            var wallet = tracker.TrackedWallets.FirstOrDefault();
+            if (wallet != null)
+            {
+                foreach (var (currency, raw) in period!.Currencies)
+                {
+                    supplyReadings.Add(new SupplyReading(
+                        currency.Id,
+                        currency.DisplayName.Text,
+                        "currency",
+                        wallet.GetQuantity(currency),
+                        raw.Skip(range.Min).Take(range.Max - range.Min).Select(x => (long)x).ToList()));
+                }
+            }
+        }
+
+        return (
+            LevelProgress.Skills(now, samplePeriod, skillReadings),
+            ActionSupplies.InUse(now, samplePeriod, supplyReadings, combat));
     }
 
     static CombatInfo? Combat(Game game)
@@ -70,7 +118,7 @@ internal sealed class GameReader
         Item? food = combat.Food.SelectedFood?.Item;
         return new CombatInfo(
             combat.Player.Health.Current, combat.Player.Health.Max,
-            food == null ? null : new Supply(food.Id, combat.Food.Inventory.GetQuantity(food)),
+            food == null ? null : new Supply(food.Id, combat.Food.Inventory.GetQuantity(food), Name: food.DisplayName.GetPluralText(1)),
             Ammo(game, combat),
             Spell(combat));
     }
@@ -79,7 +127,8 @@ internal sealed class GameReader
     {
         if (!combat.MagicSpells.CanUseSpells || combat.MagicSpells.SelectedSpell is not { } spell) return null;
         return new SpellInfo(spell.Data.Id, spell.RuneStats.RuneCosts.Values.Select(cost => new RuneSupply(
-            cost.Value.Item.Id, cost.Value.Quantity, combat.MagicSpells.Inventory.GetQuantity(cost.Value.Item))).ToList());
+            cost.Value.Item.Id, cost.Value.Quantity, combat.MagicSpells.Inventory.GetQuantity(cost.Value.Item),
+            Name: cost.Value.Item.DisplayName.GetPluralText(1))).ToList());
     }
 
     static Supply? Ammo(Game game, CombatEntity combat)
@@ -88,8 +137,8 @@ internal sealed class GameReader
         foreach (EquipmentSlot slot in game.Data.GetDataRegistryOutput<EquipmentSlot>().GetAllObjects())
             if (combat.Equipment.TryGetActiveSlot(slot, out IActiveEquipmentSlot? active) && active.Equipped is { } equipped
                 && equipped.Item.Capabilities.TryGet(out EquipmentCapability? gear) && gear.AmmoType == needed)
-                return new Supply(equipped.Item.Id, active.Quantity);
-        return new Supply(needed.Id, 0);   // the game takes an empty stack off
+                return new Supply(equipped.Item.Id, active.Quantity, Name: equipped.Item.DisplayName.GetPluralText(1));
+        return new Supply(needed.Id, 0, Name: needed.DisplayName.Text);   // the game takes an empty stack off
     }
 
     FarmingInfo? Farming(Game game, DateTimeOffset now)
@@ -127,7 +176,7 @@ internal sealed class GameReader
         {
             double perDay = estimate.TryGetValue(item, out double rate) ? rate : 0;
             int quantity = farming.Passive.Inventory.GetQuantity(item);
-            readings.Add(new AutomationReading(id, quantity, perDay, maxCosts.GetValueOrDefault(id)));
+            readings.Add(new AutomationReading(id, quantity, perDay, maxCosts.GetValueOrDefault(id), item.DisplayName.GetPluralText(1)));
         }
         return _automation.Update(readings, emptyPlots, now);
     }

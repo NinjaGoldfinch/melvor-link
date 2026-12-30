@@ -9,9 +9,10 @@ public sealed record Snapshot(
 
 /// <summary>
 /// Active action, or null when idle.
-/// Skills is null when the entity has no tracker and empty when there is nothing to show.
+/// Skills and Supplies are null when the entity has no tracker and empty when there is nothing to show.
 /// </summary>
-public sealed record ActionInfo(string SkillId, string Target, IReadOnlyList<SkillInfo>? Skills = null);
+public sealed record ActionInfo(
+    string SkillId, string Target, IReadOnlyList<SkillInfo>? Skills = null, IReadOnlyList<UsedSupply>? Supplies = null);
 
 /// <summary>
 /// One skill tracked by the active action. Name is translated and only for showing.
@@ -20,9 +21,18 @@ public sealed record ActionInfo(string SkillId, string Target, IReadOnlyList<Ski
 public sealed record SkillInfo(
     string Id, string Name, int Level, long? XpIntoLevel, long? XpToNextLevel, long? XpPerHour, DateTimeOffset? NextLevelAt);
 
-/// <summary>RunsOutAt is when it runs out at the recent rate of use, or null when that is not known.</summary>
-public sealed record Supply(string Id, int Quantity, DateTimeOffset? RunsOutAt = null);
-public sealed record RuneSupply(string Id, int PerCast, int Quantity, DateTimeOffset? RunsOutAt = null);
+/// <summary>
+/// One item or currency used up by the active action. Name is translated and only for showing.
+/// Kind is "item" or "currency". RunsOutAt is null when not enough samples are covered or over 100 years off.
+/// </summary>
+public sealed record UsedSupply(string Id, string Name, string Kind, long Quantity, DateTimeOffset? RunsOutAt);
+
+/// <summary>
+/// RunsOutAt is when it runs out at the recent rate of use, or null when that is not known.
+/// Name is translated and only for showing.
+/// </summary>
+public sealed record Supply(string Id, int Quantity, DateTimeOffset? RunsOutAt = null, string? Name = null);
+public sealed record RuneSupply(string Id, int PerCast, int Quantity, DateTimeOffset? RunsOutAt = null, string? Name = null);
 public sealed record SpellInfo(string Id, IReadOnlyList<RuneSupply> Runes);
 
 /// <summary>

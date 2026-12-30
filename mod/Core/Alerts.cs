@@ -7,10 +7,12 @@ public sealed class Alerts(string session, AlertSettings? settings = null)
 {
     const string Service = "melvor-idle-2";
 
-    static readonly string[] AlertOrder = ["food", "ammo", "runes", "idle", "farming", "wine", "ranching", "bank"];
+    static readonly string[] AlertOrder = ["food", "ammo", "runes", "supply", "idle", "farming", "wine", "ranching", "bank"];
 
     readonly AlertSettings _settings = settings ?? new AlertSettings();
     readonly Dictionary<string, OpenAlert> _open = new(StringComparer.Ordinal);
+    readonly Dictionary<string, DateTimeOffset> _supplyWaitSince = new(StringComparer.Ordinal);
+    readonly HashSet<string> _armedSupplies = new(StringComparer.Ordinal);
 
     long _nextId;
     string? _character;
@@ -18,11 +20,13 @@ public sealed class Alerts(string session, AlertSettings? settings = null)
     DateTimeOffset? _last;
     bool _settled;
     bool _actionSeen;
+    (string SkillId, string Target)? _lastAction;
     DateTimeOffset? _idleSince;
     DateTimeOffset? _farmingReadySince;
     DateTimeOffset? _ranchingSince;
 
-    sealed record OpenAlert(int Level, string Severity, string Kind, string? ItemId = null, int? Quantity = null);
+    sealed record OpenAlert(
+        int Level, string Severity, string Kind, string? ItemId = null, int? Quantity = null, string? ItemName = null);
 
     public IReadOnlyList<AlertEvent> Update(Snapshot snapshot)
     {
@@ -55,6 +59,7 @@ public sealed class Alerts(string session, AlertSettings? settings = null)
         EvaluateFood(snapshot, events);
         EvaluateAmmo(snapshot, events);
         EvaluateRunes(snapshot, events);
+        EvaluateActivitySupply(snapshot, events);
         EvaluateIdle(snapshot, events);
         EvaluateFarming(snapshot, events);
         EvaluateWine(snapshot, events);
@@ -98,6 +103,7 @@ public sealed class Alerts(string session, AlertSettings? settings = null)
         _last = null;
         _settled = false;
         _actionSeen = false;
+        _lastAction = null;
         ClearWaits();
         _open.Clear();
     }
@@ -107,6 +113,8 @@ public sealed class Alerts(string session, AlertSettings? settings = null)
         _idleSince = null;
         _farmingReadySince = null;
         _ranchingSince = null;
+        _supplyWaitSince.Clear();
+        _armedSupplies.Clear();
     }
 
     void ResolveAll(string character, DateTimeOffset at, List<AlertEvent> events)
@@ -270,6 +278,85 @@ public sealed class Alerts(string session, AlertSettings? settings = null)
         return last == null || last.Quantity > (open.Quantity ?? int.MaxValue);
     }
 
+    void EvaluateActivitySupply(Snapshot snapshot, List<AlertEvent> events)
+    {
+        DateTimeOffset at = snapshot.TakenAt;
+        (string SkillId, string Target)? currentAction = snapshot.Action is { } action
+            ? (action.SkillId, action.Target)
+            : null;
+
+        if (currentAction != _lastAction)
+        {
+            _supplyWaitSince.Clear();
+            _armedSupplies.Clear();
+            if (_open.Remove("supply", out OpenAlert? prev))
+            {
+                events.Add(NewEvent("supply", prev.Kind, prev.Severity, "resolved",
+                    DedupeKey(snapshot.Character, "supply"), "The activity ended",
+                    ActivitySupplyFields(snapshot.Character, prev.ItemId, prev.ItemName, null, null), at));
+            }
+            _lastAction = currentAction;
+        }
+
+        if (snapshot.Action is not { } active) return;
+
+        IReadOnlyList<UsedSupply> supplies = active.Supplies ?? [];
+        var stillWaiting = new HashSet<string>(StringComparer.Ordinal);
+        foreach (UsedSupply s in supplies)
+        {
+            if (s.RunsOutAt is { } runsOut && runsOut - at > _settings.SupplyResolveTime)
+            {
+                stillWaiting.Add(s.Id);
+                if (!_supplyWaitSince.TryGetValue(s.Id, out DateTimeOffset since))
+                {
+                    since = at;
+                    _supplyWaitSince[s.Id] = since;
+                }
+                if (at - since >= _settings.SupplyArmTime)
+                    _armedSupplies.Add(s.Id);
+            }
+        }
+        foreach (string id in _supplyWaitSince.Keys.Where(id => !stillWaiting.Contains(id)).ToList())
+            _supplyWaitSince.Remove(id);
+
+        if (_open.TryGetValue("supply", out OpenAlert? open))
+        {
+            UsedSupply? current = supplies.FirstOrDefault(s => s.Id == open.ItemId);
+            if (current == null)
+            {
+                _open.Remove("supply");
+                events.Add(ResolveEvent("supply", open, snapshot.Character, at,
+                    ActivitySupplyFields(snapshot.Character, open.ItemId, open.ItemName, null, null),
+                    $"{open.ItemName} is no longer used"));
+            }
+            else if (current.RunsOutAt is { } runsOut && runsOut - at > _settings.SupplyResolveTime)
+            {
+                _open.Remove("supply");
+                events.Add(ResolveEvent("supply", open, snapshot.Character, at,
+                    ActivitySupplyFields(snapshot.Character, open.ItemId, open.ItemName, current.Quantity, current.RunsOutAt),
+                    $"{open.ItemName} is no longer low"));
+            }
+            return;
+        }
+
+        UsedSupply? soonest = supplies
+            .Where(s => _armedSupplies.Contains(s.Id)
+                && s.RunsOutAt is { } runsOut
+                && runsOut - at <= _settings.SupplyOpenTime)
+            .OrderBy(s => s.RunsOutAt!.Value)
+            .ThenBy(s => s.Id, StringComparer.Ordinal)
+            .FirstOrDefault();
+
+        if (soonest != null)
+        {
+            _armedSupplies.Remove(soonest.Id);
+            OpenOrWorsen("supply", "activity.supply_low", 1, "warn", snapshot.Character, at,
+                $"Low {soonest.Name}: {soonest.Quantity} left",
+                ActivitySupplyFields(snapshot.Character, soonest.Id, soonest.Name, soonest.Quantity, soonest.RunsOutAt),
+                events, soonest.Id, itemName: soonest.Name);
+        }
+    }
+
     void EvaluateIdle(Snapshot snapshot, List<AlertEvent> events)
     {
         if (snapshot.Action != null)
@@ -407,11 +494,11 @@ public sealed class Alerts(string session, AlertSettings? settings = null)
     void OpenOrWorsen(
         string name, string kind, int level, string severity, string character, DateTimeOffset at,
         string title, Dictionary<string, object?> fields, List<AlertEvent> events,
-        string? itemId = null, int? quantity = null)
+        string? itemId = null, int? quantity = null, string? itemName = null)
     {
         if (_open.TryGetValue(name, out OpenAlert? existing) && level <= existing.Level) return;
 
-        _open[name] = new OpenAlert(level, severity, kind, itemId, quantity);
+        _open[name] = new OpenAlert(level, severity, kind, itemId, quantity, itemName);
         events.Add(NewEvent(name, kind, severity, "open", DedupeKey(character, name), title, fields, at));
     }
 
@@ -467,10 +554,22 @@ public sealed class Alerts(string session, AlertSettings? settings = null)
             ["runs_out_at"] = runsOutAt,
         };
 
+    static Dictionary<string, object?> ActivitySupplyFields(
+        string character, string? itemId, string? itemName, long? quantity, DateTimeOffset? runsOutAt) =>
+        new()
+        {
+            ["character"] = character,
+            ["item_id"] = itemId,
+            ["item"] = itemName,
+            ["quantity"] = quantity,
+            ["runs_out_at"] = runsOutAt,
+        };
+
     static Dictionary<string, object?> EmptyFields(string name, string character) => name switch
     {
         "food" or "ammo" or "wine" => SupplyFields(character, null, null, null),
         "runes" => RuneFields(character, null, null, null, null),
+        "supply" => ActivitySupplyFields(character, null, null, null, null),
         "farming" => new() { ["character"] = character, ["ready"] = null },
         "ranching" => new() { ["character"] = character, ["animals"] = null },
         "bank" => new() { ["character"] = character, ["used"] = null, ["max"] = null, ["free"] = null },

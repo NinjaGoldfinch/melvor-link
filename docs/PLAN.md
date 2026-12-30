@@ -11,6 +11,8 @@ Statuses are as in docs/DESIGN.md. The numbers in task 1 are **Proposed**: they 
 - [x] Runes, and when food, ammo and runes run out
 - [x] Level progress and XP per hour in the snapshot
 - [x] The bridge serves several players, each with a token of their own. Only the owner's alerts reach `ninja-notify`
+- [x] Action supplies in the snapshot, translated supply names, and the `supply` alert
+- [x] `/status` has the owner's new layout with emojis, and says what was last done when the game is closed
 
 ## 1. Mod: alerts
 
@@ -32,6 +34,7 @@ The mod decides when something needs the owner, and writes each alert to its log
 | `food` | In combat: `runs_out_at` is within 30 minutes, or 10 or fewer are left. None left or none selected is worse | More than 45 minutes and more than 15 left, or the fight ends | `warn`, then `error` |
 | `ammo` | In combat with a weapon that needs it: the same. A quantity of 0 is none left | The same | `warn`, then `error` |
 | `runes` | In combat with a spell: the rune that runs out first is within 30 minutes. Too few for one cast is worse | More than 45 minutes, or the fight or the spell ends | `warn`, then `error` |
+| `supply` | An armed item in `action.supplies` (over 45 minutes for 5 minutes) is within 30 minutes | More than 45 minutes, no longer listed, or the action stops or changes `skill_id` or `target` | `warn` |
 | `idle` | No action for 10 seconds, after one was seen active | An action starts | `warn` |
 | `farming` | A plot has been ready for 60 seconds | None is ready | `info` |
 | `wine` | An automation's item runs out within 12 hours. None left is worse | More than 18 hours, or nothing uses it | `info`, then `warn` |

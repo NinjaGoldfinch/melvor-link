@@ -295,4 +295,31 @@ public class SupplyTimesTests
         times.Update(Fight(0, 100), NoUses);
         Assert.Equal(At(10 + 90), Food(times, 10, 90, 10));
     }
+
+    [Fact]
+    public void NamesAndActionSuppliesPassThroughUnchanged()
+    {
+        var times = new SupplyTimes();
+        UsedSupply[] supplies =
+        [
+            new("MelvorBase:Potion", "Example Potion", "item", 20, At(60)),
+            new("MelvorBase:Prayer", "Prayer Points", "currency", 9000, At(600)),
+        ];
+        var snap = new Snapshot(
+            At(10), "running", "one",
+            new ActionInfo("MelvorBase:Combat", "Goblin", null, supplies),
+            new CombatInfo(
+                100, 100,
+                new Supply("food", 50, Name: "Example Food"),
+                new Supply("arrows", 200, Name: "Example Arrows"),
+                new SpellInfo("bolt", [new RuneSupply("air", 4, 100, Name: "Air Rune")])),
+            null, null, null);
+
+        Snapshot updated = times.Update(snap, new Dictionary<string, long> { ["food"] = 1, ["arrows"] = 5, ["air"] = 4 });
+
+        Assert.Equal(supplies, updated.Action!.Supplies);
+        Assert.Equal("Example Food", updated.Combat!.Food!.Name);
+        Assert.Equal("Example Arrows", updated.Combat.Ammo!.Name);
+        Assert.Equal("Air Rune", updated.Combat.Spell!.Runes[0].Name);
+    }
 }

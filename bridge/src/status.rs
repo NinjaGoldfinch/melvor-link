@@ -1,4 +1,5 @@
-//! What `/status` says of a player's newest snapshot, as plain code that takes the time as a value.
+//! What `/status` says of a player's newest snapshot, and what is kept of it for a closed game, as plain code
+//! that takes the time as a value.
 //!
 //! The snapshot is whatever a mod with a token sent, so every value in it may be missing, of another type or
 //! absurd. A panic stops the whole bridge, hence the lints below.
@@ -13,7 +14,10 @@
 )]
 
 use crate::players::Newest;
+use serde::Serialize;
 use serde_json::Value;
+use std::collections::HashSet;
+use std::fmt::Write;
 use std::time::{Duration, UNIX_EPOCH};
 
 /// Discord's limit for an embed's description. It is counted here in UTF-16 units, which is never fewer
@@ -21,55 +25,231 @@ use std::time::{Duration, UNIX_EPOCH};
 pub const MAX_DESCRIPTION: usize = 4096;
 /// A snapshot older than this is told as old news.
 const FRESH_FOR: Duration = Duration::from_secs(30);
+/// Without a connection, a game that has been silent for longer counts as closed. The mod can pause 60
+/// seconds between attempts.
+const CLOSED_AFTER: Duration = Duration::from_secs(120);
+/// A supply that runs out this soon gets a warning.
+const WARN_WITHIN: Duration = Duration::from_secs(1800);
+/// A bank with this many free slots, or fewer, gets a warning.
+const BANK_LOW: u64 = 5;
 const MAX_SKILLS: usize = 10;
+const MAX_SUPPLIES: usize = 6;
+const BAR_CELLS: usize = 10;
 const MAX_NAME: usize = 50;
 /// A larger number, or one below 0, counts as missing.
 const MAX_NUMBER: u64 = 999_999_999_999_999;
 const MAX_TIME: usize = 64;
 
-pub fn text(newest: Option<&Newest>, connected: bool, now: Duration) -> String {
+const GREY: u32 = 0x80848E;
+const ORANGE: u32 = 0xF0A020;
+const GREEN: u32 = 0x3BA55D;
+
+const COMBAT: &str = "MelvorBase:Combat";
+const HUNTING: &str = "MelvorBase:Hunting";
+const WARNING: &str = "\u{26a0}\u{fe0f}";
+const FOOTER: &str = "Last update from the game";
+const NOTHING_YET: &str = "Nothing has come from the game since the bridge started.";
+/// For a snapshot of which no part can be shown.
+const NOTHING_TO_SHOW: &str = "The game sent nothing that can be shown.";
+
+/// The one embed of an answer. It has no field that could hold an address.
+#[derive(Debug, Default, Serialize)]
+pub struct Embed {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub author: Option<Author>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub color: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub footer: Option<Footer>,
+    /// RFC 3339. Discord shows it in the reader's time zone.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub timestamp: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct Author {
+    pub name: String,
+}
+
+#[derive(Debug, Serialize)]
+pub struct Footer {
+    pub text: &'static str,
+}
+
+/// What is kept of the last snapshot that was not null, to tell of a game that has closed. Its texts are cut
+/// and cleaned before they are kept.
+#[derive(Debug, Clone)]
+pub struct LastActive {
+    /// When the last fresh snapshot came, by the bridge's clock.
+    pub seen_at: Duration,
+    /// Without backslashes: only for an embed's author, where Discord shows no formatting.
+    pub character: Option<String>,
+    /// The skill, target and level, or that nothing was running. Safe to show anywhere.
+    pub activity: Option<String>,
+}
+
+pub fn last_active(data: &Value, seen_at: Duration) -> LastActive {
+    let activity = data.get("action").and_then(|action| {
+        if action.is_null() {
+            return Some("nothing running".to_owned());
+        }
+        let skill_id = action.get("skill_id").and_then(Value::as_str);
+        let level = entries(action)
+            .iter()
+            .find(|entry| skill_id.is_some() && entry.get("id").and_then(Value::as_str) == skill_id)
+            .and_then(|entry| number(entry, "level"))
+            .map(|level| format!("level {}", grouped(level)));
+        let parts: Vec<String> = [
+            skill_name(action),
+            action.get("target").and_then(shown),
+            level,
+        ]
+        .into_iter()
+        .flatten()
+        .collect();
+        (!parts.is_empty()).then(|| parts.join(", "))
+    });
+    LastActive {
+        seen_at,
+        character: character(data),
+        activity,
+    }
+}
+
+/// The wall-clock time `now` after a start at `started`, in RFC 3339. None past the year 9999.
+pub fn wall_clock(started: Duration, now: Duration) -> Option<String> {
+    let time = UNIX_EPOCH.checked_add(started.saturating_add(now))?;
+    let mut text = String::new();
+    // `to_string` and `format!` would panic where this gives an error.
+    write!(text, "{}", humantime::format_rfc3339_millis(time)).ok()?;
+    Some(text)
+}
+
+/// `started` is the wall-clock time of the bridge's start, since 1970, and `now` the time since then.
+pub fn embed(newest: Option<&Newest>, connected: bool, started: Duration, now: Duration) -> Embed {
     let Some(newest) = newest else {
-        return "Nothing has come from the game since the bridge started.".to_owned();
+        return Embed {
+            description: Some(NOTHING_YET.to_owned()),
+            color: Some(GREY),
+            ..Embed::default()
+        };
     };
     let data = &newest.data;
-    if data.is_null() {
-        return if connected {
-            "The game is running, but no character is open.".to_owned()
-        } else {
-            "The game is not connected.".to_owned()
-        };
-    }
     let age = newest.fresh_at.map(|at| now.saturating_sub(at));
-    let mut lines = Vec::new();
-    if let Some(age) = age.filter(|age| !connected || *age > FRESH_FOR) {
-        lines.push(format!(
-            "No news from the game for {}. This is the last it sent.",
-            words(age)
-        ));
+    let closed = !connected && (data.is_null() || age.is_some_and(|age| age > CLOSED_AFTER));
+    if closed || data.is_null() {
+        return away(newest.last.as_ref(), closed, started);
     }
-    if let Some(character) = data.get("character").and_then(shown) {
-        lines.push(format!("**{character}**"));
+
+    let news = age.filter(|age| !connected || *age > FRESH_FOR);
+    // None when there is no news: an old supply gets no warning.
+    let soon = news
+        .is_none()
+        .then(|| started.saturating_add(now).saturating_add(WARN_WITHIN));
+    let mut warned = false;
+
+    let action = data.get("action");
+    let combat = data.get("combat").filter(|combat| combat.is_object());
+    let mut supplied = supplies(action, combat, soon, &mut warned);
+    let mut rest = Vec::new();
+    if combat.is_none() {
+        rest.append(&mut supplied);
     }
-    activity(data, &mut lines);
-    if let Some(combat) = data.get("combat") {
-        fight(combat, &mut lines);
-    }
-    if let Some(farming) = data.get("farming") {
-        lines.extend(plots(farming));
-    }
+    rest.extend(data.get("farming").and_then(farm));
     let attention = data.get("ranching").and_then(|r| r.get("needs_attention"));
     if attention.and_then(Value::as_bool) == Some(true) {
-        lines.push("Ranching: needs attention".to_owned());
+        rest.push("\u{1f404} Ranch: needs attention".to_owned());
     }
-    if let Some(bank) = data.get("bank")
-        && let (Some(used), Some(max)) = (number(bank, "used"), number(bank, "max"))
-    {
-        lines.push(format!("Bank: {} of {}", grouped(used), grouped(max)));
+    rest.extend(
+        data.get("bank")
+            .and_then(|bank| bank_line(bank, &mut warned)),
+    );
+
+    let parts = [
+        news.map(|age| {
+            format!(
+                "No news from the game for {}. This is the last it sent.",
+                words(age)
+            )
+        })
+        .into_iter()
+        .collect(),
+        combat.and_then(health_line).into_iter().collect(),
+        action.map(skill_lines).unwrap_or_default(),
+        supplied,
+        rest,
+    ];
+
+    let mut embed = Embed {
+        author: character(data).map(|name| Author { name }),
+        title: action.and_then(title),
+        description: description(parts),
+        color: Some(match (news, warned) {
+            (Some(_), _) => GREY,
+            (None, true) => ORANGE,
+            (None, false) => GREEN,
+        }),
+        ..Embed::default()
+    };
+    if embed.author.is_none() && embed.title.is_none() && embed.description.is_none() {
+        embed.description = Some(NOTHING_TO_SHOW.to_owned());
     }
-    if let Some(age) = age {
-        lines.push(format!("Updated {} ago.", words(age)));
+    dated(embed, started, newest.fresh_at)
+}
+
+/// The game is closed, or runs with no character open.
+fn away(last: Option<&LastActive>, closed: bool, started: Duration) -> Embed {
+    let (title, color) = if closed {
+        ("\u{1f4a4} The game is closed", GREY)
+    } else {
+        ("\u{1f4a4} No character is open", GREEN)
+    };
+    let mut lines = Vec::new();
+    if let Some(last) = last {
+        let seen = started.saturating_add(last.seen_at).as_secs();
+        lines.push(format!("Last seen <t:{seen}:R>"));
+        if let Some(activity) = &last.activity {
+            lines.push(format!("Last activity: {activity}"));
+        }
     }
-    fit(&lines)
+    let embed = Embed {
+        author: last
+            .and_then(|last| last.character.clone())
+            .map(|name| Author { name }),
+        title: Some(title.to_owned()),
+        description: description([lines]),
+        color: Some(color),
+        ..Embed::default()
+    };
+    dated(embed, started, last.map(|last| last.seen_at))
+}
+
+/// With the footer and the time of the last fresh snapshot, or neither.
+fn dated(mut embed: Embed, started: Duration, fresh_at: Option<Duration>) -> Embed {
+    if let Some(timestamp) = fresh_at.and_then(|at| wall_clock(started, at)) {
+        embed.footer = Some(Footer { text: FOOTER });
+        embed.timestamp = Some(timestamp);
+    }
+    embed
+}
+
+/// The parts that have a line, with an empty line between them.
+fn description(parts: impl IntoIterator<Item = Vec<String>>) -> Option<String> {
+    let mut lines = Vec::new();
+    for mut part in parts.into_iter().filter(|part| !part.is_empty()) {
+        if !lines.is_empty() {
+            lines.push(String::new());
+        }
+        lines.append(&mut part);
+    }
+    let text = fit(&lines);
+    // The limit can fall just after an empty line.
+    let text = text.trim_end_matches('\n');
+    (!text.is_empty()).then(|| text.to_owned())
 }
 
 /// The lines, as many whole ones from the start as Discord takes.
@@ -92,46 +272,130 @@ pub fn fit(lines: &[String]) -> String {
     text
 }
 
-fn activity(data: &Value, lines: &mut Vec<String>) {
-    let Some(action) = data.get("action") else {
-        return;
-    };
+/// The character, for an embed's author.
+fn character(data: &Value) -> Option<String> {
+    cut(data.get("character")?.as_str()?)
+}
+
+/// The emoji of a skill, by its id.
+fn emoji(skill_id: Option<&str>) -> &'static str {
+    match skill_id {
+        Some(COMBAT) => "\u{2694}\u{fe0f}",
+        Some(HUNTING) => "\u{1f3f9}",
+        Some("MelvorBase:Woodcutting") => "\u{1fa93}",
+        Some("MelvorBase:Fishing") => "\u{1f3a3}",
+        Some("MelvorBase:Firemaking") => "\u{1f525}",
+        Some("MelvorBase:Cooking") => "\u{1f373}",
+        Some("MelvorBase:Mining") => "\u{26cf}\u{fe0f}",
+        Some("MelvorBase:Smithing") => "\u{1f528}",
+        Some("MelvorBase:Thieving") => "\u{1f9b9}",
+        Some("MelvorBase:Fletching") => "\u{1fab6}",
+        Some("MelvorBase:Crafting") => "\u{1f9f5}",
+        Some("MelvorBase:Runecrafting") => "\u{1f52e}",
+        Some("MelvorBase:Herblore") => "\u{1f9ea}",
+        Some("MelvorBase:Agility") => "\u{1f3c3}",
+        Some("MelvorBase:Astrology") => "\u{2728}",
+        Some("MelvorBase:Beastcrafting") => "\u{1f43e}",
+        _ => "\u{1f3ae}",
+    }
+}
+
+/// `action.skills`, or nothing.
+fn entries(action: &Value) -> &[Value] {
+    let skills = action.get("skills").and_then(Value::as_array);
+    skills.map(Vec::as_slice).unwrap_or_default()
+}
+
+/// The part of an id after the colon.
+fn after_colon(id: &str) -> &str {
+    id.split_once(':').map_or(id, |(_, rest)| rest)
+}
+
+fn skill_name(action: &Value) -> Option<String> {
+    let id = action.get("skill_id")?.as_str()?;
+    if id == COMBAT {
+        return Some("Fighting".to_owned());
+    }
+    entries(action)
+        .iter()
+        .find(|entry| entry.get("id").and_then(Value::as_str) == Some(id))
+        .and_then(|entry| entry.get("name").and_then(shown))
+        .or_else(|| clean(after_colon(id)))
+}
+
+fn title(action: &Value) -> Option<String> {
     if action.is_null() {
-        lines.push("Nothing is running.".to_owned());
-        return;
+        return Some("\u{23f8}\u{fe0f} Nothing is running".to_owned());
     }
-    if let Some(target) = action.get("target").and_then(shown) {
-        lines.push(format!("Doing: {target}"));
-    }
-    let Some(skills) = action.get("skills").and_then(Value::as_array) else {
-        return;
+    let skill = skill_name(action);
+    let target = action.get("target").and_then(shown);
+    let what = match (skill, target) {
+        (Some(skill), Some(target)) => format!("{skill}: {target}"),
+        (Some(one), None) | (None, Some(one)) => one,
+        (None, None) => return None,
     };
-    let mut readable = skills.iter().filter_map(skill);
-    lines.extend(readable.by_ref().take(MAX_SKILLS));
+    let emoji = emoji(action.get("skill_id").and_then(Value::as_str));
+    Some(format!("{emoji} {what}"))
+}
+
+fn skill_lines(action: &Value) -> Vec<String> {
+    let entries = entries(action);
+    // One skill that is the one in the title needs no name.
+    let skill_id = action.get("skill_id").and_then(Value::as_str);
+    let alone = entries.len() == 1
+        && skill_id.is_some()
+        && entries
+            .first()
+            .and_then(|entry| entry.get("id"))
+            .and_then(Value::as_str)
+            == skill_id;
+    let mut readable = entries.iter().filter_map(|entry| skill(entry, alone));
+    let mut lines: Vec<String> = readable.by_ref().take(MAX_SKILLS).flatten().collect();
     match readable.count() {
         0 => {}
         1 => lines.push("and 1 more skill".to_owned()),
         more => lines.push(format!("and {more} more skills")),
     }
+    lines
 }
 
-/// None without a name and a level.
-fn skill(skill: &Value) -> Option<String> {
-    let name = skill.get("name").and_then(shown)?;
+/// One or two lines. None without a level, or without a name where one is needed.
+fn skill(skill: &Value, alone: bool) -> Option<Vec<String>> {
     let level = number(skill, "level")?;
-    let mut line = format!("**{name}**: level {}", grouped(level));
+    let mut first = if alone {
+        format!("**Level {}**", grouped(level))
+    } else {
+        let name = skill.get("name").and_then(shown)?;
+        format!("**{name} {}**", grouped(level))
+    };
     let null = |key| skill.get(key) == Some(&Value::Null);
     let capped = null("xp_into_level") && null("xp_to_next_level");
     if let Some(percent) = percent(skill) {
-        line.push_str(&format!(", {percent}% to the next"));
+        first.push_str(&format!(" {} {percent}%", bar(percent)));
     }
+    let mut second = Vec::new();
     if let Some(rate) = number(skill, "xp_per_hour") {
-        line.push_str(&format!(", {} XP an hour", grouped(rate)));
+        second.push(format!("{} XP an hour", grouped(rate)));
     }
-    if !capped && let Some(at) = time(skill, "next_level_at") {
-        line.push_str(&format!(", next level <t:{at}:R>"));
+    if !capped
+        && level < MAX_NUMBER
+        && let Some(at) = time(skill, "next_level_at")
+    {
+        let next = grouped(level.saturating_add(1));
+        second.push(format!("level {next} <t:{at}:R>"));
     }
-    Some(line)
+    let mut lines = vec![first];
+    if !second.is_empty() {
+        lines.push(second.join(", "));
+    }
+    Some(lines)
+}
+
+/// A full cell for each whole ten of the percent.
+fn bar(percent: u128) -> String {
+    let full = usize::try_from(percent / 10).map_or(BAR_CELLS, |full| full.min(BAR_CELLS));
+    let empty = BAR_CELLS.saturating_sub(full);
+    format!("{}{}", "\u{25b0}".repeat(full), "\u{25b1}".repeat(empty))
 }
 
 /// How far into the level, rounded down.
@@ -141,53 +405,124 @@ fn percent(skill: &Value) -> Option<u128> {
     into.checked_mul(100)?.checked_div(into.checked_add(left)?)
 }
 
-fn fight(combat: &Value, lines: &mut Vec<String>) {
-    if let (Some(hp), Some(max)) = (health(combat, "hp"), health(combat, "max_hp")) {
-        lines.push(format!("Health: {} of {}", grouped(hp), grouped(max)));
-    }
-    for (label, key) in [("Food", "food"), ("Ammo", "ammo")] {
-        if let Some((supply, at)) = combat.get(key).and_then(supply) {
-            lines.push(supply_line(label, &supply, at));
-        }
-    }
-    let runes = combat.get("spell").and_then(|spell| spell.get("runes"));
-    let first = runes
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-        .filter_map(supply)
-        .filter_map(|(rune, at)| Some((rune, at?)))
-        .min_by_key(|(_, at)| *at);
-    if let Some((rune, at)) = first {
-        lines.push(supply_line("Rune", &rune, Some(at)));
-    }
+fn health_line(combat: &Value) -> Option<String> {
+    let (hp, max) = (health(combat, "hp")?, health(combat, "max_hp")?);
+    let (hp, max) = (grouped(hp), grouped(max));
+    Some(format!("\u{2764}\u{fe0f} Health: {hp} of {max}"))
 }
 
-/// A food, ammo or rune: what it is and how many are left, and when it runs out.
-fn supply(value: &Value) -> Option<(String, Option<u64>)> {
+/// A food, ammo, rune or other thing that is used up.
+struct Supply<'a> {
+    id: &'a str,
+    emoji: &'static str,
+    name: String,
+    quantity: u64,
+    runs_out_at: Option<u64>,
+}
+
+/// None without an id, a name to show and a quantity.
+fn supply<'a>(value: &'a Value, emoji: &'static str) -> Option<Supply<'a>> {
     let id = value.get("id")?.as_str()?;
-    let name = clean(id.split_once(':').map_or(id, |(_, rest)| rest))?;
-    let quantity = number(value, "quantity")?;
-    let left = format!("{name}, {} left", grouped(quantity));
-    Some((left, time(value, "runs_out_at")))
+    let name = value.get("name").and_then(shown);
+    Some(Supply {
+        id,
+        emoji,
+        name: name.or_else(|| clean(after_colon(id)))?,
+        quantity: number(value, "quantity")?,
+        runs_out_at: time(value, "runs_out_at"),
+    })
 }
 
-fn supply_line(label: &str, supply: &str, at: Option<u64>) -> String {
-    match at {
-        Some(at) => format!("{label}: {supply}, runs out <t:{at}:R>"),
-        None => format!("{label}: {supply}"),
+/// What runs out, soonest first. `soon` is the wall-clock time up to which one gets a warning.
+fn supplies(
+    action: Option<&Value>,
+    combat: Option<&Value>,
+    soon: Option<Duration>,
+    warned: &mut bool,
+) -> Vec<String> {
+    let mut all = Vec::new();
+    if let Some(combat) = combat {
+        let food = combat.get("food");
+        all.extend(food.and_then(|food| supply(food, "\u{1f356}")));
+        let ammo = combat.get("ammo");
+        all.extend(ammo.and_then(|ammo| supply(ammo, "\u{1f3f9}")));
+        let runes = combat.get("spell").and_then(|spell| spell.get("runes"));
+        let runes = runes.and_then(Value::as_array).into_iter().flatten();
+        all.extend(runes.filter_map(|rune| supply(rune, "\u{1f52e}")));
     }
+    let skill_id = action
+        .and_then(|action| action.get("skill_id"))
+        .and_then(Value::as_str);
+    let used = action
+        .and_then(|action| action.get("supplies"))
+        .and_then(Value::as_array);
+    all.extend(used.into_iter().flatten().filter_map(|value| {
+        let currency = value.get("kind").and_then(Value::as_str) == Some("currency");
+        let emoji = match (skill_id == Some(HUNTING), currency, combat.is_some()) {
+            (true, ..) => "\u{1faa4}",
+            (false, true, true) => "\u{1f64f}",
+            (false, true, false) => "\u{1fa99}",
+            (false, false, _) => "\u{1f4e6}",
+        };
+        supply(value, emoji)
+    }));
+
+    // A stable sort by a key with an order of its own: those without a time last, ties as they were.
+    all.sort_by_key(|supply| (supply.runs_out_at.is_none(), supply.runs_out_at));
+    let mut seen = HashSet::new();
+    all.retain(|supply| seen.insert(supply.id));
+
+    let mut lines = Vec::new();
+    if combat.is_some() && !all.is_empty() {
+        lines.push("**Runs out first**".to_owned());
+    }
+    for supply in all.iter().take(MAX_SUPPLIES) {
+        let low = soon.is_some_and(|soon| {
+            supply.quantity == 0
+                || supply
+                    .runs_out_at
+                    .is_some_and(|at| Duration::from_secs(at) <= soon)
+        });
+        *warned |= low;
+        let emoji = if low { WARNING } else { supply.emoji };
+        let left = grouped(supply.quantity);
+        let mut line = format!("{emoji} {}: {left} left", supply.name);
+        if let Some(at) = supply.runs_out_at {
+            let verb = if combat.is_some() { "" } else { "runs out " };
+            line.push_str(&format!(", {verb}<t:{at}:R>"));
+        }
+        lines.push(line);
+    }
+    let more = all.len().saturating_sub(MAX_SUPPLIES);
+    if more > 0 {
+        lines.push(format!("and {more} more"));
+    }
+    lines
 }
 
-fn plots(farming: &Value) -> Option<String> {
-    let mut parts: Vec<String> = ["ready", "growing", "empty"]
-        .into_iter()
-        .filter_map(|key| Some(format!("{} {key}", grouped(number(farming, key)?))))
-        .collect();
+fn farm(farming: &Value) -> Option<String> {
+    let count = |key| number(farming, key).filter(|n| *n > 0).map(grouped);
+    let mut parts: Vec<String> = [
+        count("ready").map(|n| format!("**{n} ready**")),
+        count("growing").map(|n| format!("{n} growing")),
+        count("empty").map(|n| format!("{n} empty")),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
     if let Some(at) = time(farming, "next_ready_at") {
         parts.push(format!("next ready <t:{at}:R>"));
     }
-    (!parts.is_empty()).then(|| format!("Farming: {}", parts.join(", ")))
+    (!parts.is_empty()).then(|| format!("\u{1f331} Farm: {}", parts.join(", ")))
+}
+
+fn bank_line(bank: &Value, warned: &mut bool) -> Option<String> {
+    let (used, max) = (number(bank, "used")?, number(bank, "max")?);
+    let low = max.saturating_sub(used) <= BANK_LOW;
+    *warned |= low;
+    let emoji = if low { WARNING } else { "\u{1f392}" };
+    let (used, max) = (grouped(used), grouped(max));
+    Some(format!("{emoji} Bank: {used} of {max}"))
 }
 
 fn number(value: &Value, key: &str) -> Option<u64> {
@@ -234,9 +569,20 @@ fn shown(value: &Value) -> Option<String> {
     clean(value.as_str()?)
 }
 
-/// One line of at most 50 characters, in which Discord reads no formatting, link, mention or time. None when
-/// nothing is left.
+/// As [`cut`], with a backslash wherever Discord could read formatting, a link, a mention or a time.
 fn clean(text: &str) -> Option<String> {
+    let mut safe = String::new();
+    for c in cut(text)?.chars() {
+        if c.is_ascii_punctuation() && c != '\'' && c != ',' {
+            safe.push('\\');
+        }
+        safe.push(c);
+    }
+    Some(safe)
+}
+
+/// One line of at most 50 characters. None when nothing is left.
+fn cut(text: &str) -> Option<String> {
     // Controls, line and paragraph separators, and the characters that turn the direction of text.
     let kept: String = text
         .chars()
@@ -252,14 +598,8 @@ fn clean(text: &str) -> Option<String> {
                 )
         })
         .collect();
-    let mut safe = String::new();
-    for c in kept.trim().chars().take(MAX_NAME) {
-        if c.is_ascii_punctuation() && c != '\'' && c != ',' {
-            safe.push('\\');
-        }
-        safe.push(c);
-    }
-    (!safe.is_empty()).then_some(safe)
+    let short: String = kept.trim().chars().take(MAX_NAME).collect();
+    (!short.is_empty()).then_some(short)
 }
 
 /// A time of the mod's, in seconds since 1970.
