@@ -173,7 +173,11 @@ fn fresh_for_30_seconds_and_closed_after_2_minutes() {
     assert_eq!(fresh["color"], ORANGE);
     for (connected, age, words) in [
         (true, 31, "31 seconds"),
+        (true, 59, "59 seconds"),
+        (true, 3599, "59 minutes"),
         (true, 3600, "1 hour"),
+        (true, 86399, "23 hours"),
+        (true, 86400, "1 day"),
         (true, 864_000, "10 days"),
         (false, 0, "less than a second"),
         (false, 1, "1 second"),
@@ -1092,4 +1096,39 @@ fn the_last_activity_of_an_idle_character() {
     open.last = Some(last_active(&idle, ARRIVED));
     let embed = checked(Some(&open), true, STARTED, ARRIVED);
     assert_eq!(text(&embed, "description"), expected);
+}
+
+#[test]
+fn an_unreadable_entry_leaves_out_only_itself() {
+    let supply = |id: &str| json!({ "id": id, "quantity": 100 });
+    // No id, no quantity and no object at all, between good ones.
+    let list = |first: &str, second: &str, third: &str| {
+        json!([
+            supply(first),
+            { "quantity": 100 },
+            supply(second),
+            { "id": "bad" },
+            null,
+            supply(third),
+        ])
+    };
+    let used = json!({ "action": { "supplies": list("a", "b", "c") } });
+    assert_eq!(
+        show(used),
+        "\u{1f4e6} a: 100 left\n\u{1f4e6} b: 100 left\n\u{1f4e6} c: 100 left"
+    );
+    let runes = json!({ "combat": { "spell": { "runes": list("d", "e", "f") } } });
+    assert_eq!(
+        show(runes),
+        "**Runs out first**\n\u{1f52e} d: 100 left\n\u{1f52e} e: 100 left\n\u{1f52e} f: 100 left"
+    );
+    let skills = json!({ "action": { "skills": [
+        { "name": "A", "level": 1 },
+        { "name": "NoLevel" },
+        { "name": "B", "level": 2 },
+        { "level": 9 },
+        null,
+        { "name": "C", "level": 3 },
+    ] } });
+    assert_eq!(show(skills), "**A 1**\n**B 2**\n**C 3**");
 }
