@@ -101,10 +101,9 @@ jobs:
         run: |
           # The workspace can hold files from an earlier job.
           rm -rf -- dist
-          # HEAD, not GITHUB_SHA: an annotated tag has an object id of its own.
-          commit=$(git rev-parse HEAD)
+          # GITHUB_SHA is the commit that checkout checked out. git is not on the runner's list of tools.
           scripts/release-package.sh target/x86_64-unknown-linux-musl/release/melvor-bridge \
-            "$VERSION" "$commit" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" dist
+            "$VERSION" "$GITHUB_SHA" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" dist
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: github.event_name == 'push'
         with:
