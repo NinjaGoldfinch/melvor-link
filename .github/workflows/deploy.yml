@@ -1,0 +1,80 @@
+# Puts one release of the bridge on the server. The owner starts it by hand, and starting it is the
+# approval. deploy/README.md says what must be set up first.
+name: deploy
+
+on:
+  workflow_dispatch:
+    inputs:
+      env:
+        description: Where to deploy
+        type: choice
+        options: [prod]
+        default: prod
+        required: true
+      version:
+        description: The release tag, such as v0.1.0
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  guard:
+    runs-on: [self-hosted, linux, proxmox]
+    timeout-minutes: 5
+    steps:
+      - name: Only main, prod and a release on main
+        env:
+          REF: ${{ github.ref }}
+          TARGET: ${{ inputs.env }}
+          VERSION: ${{ inputs.version }}
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          export LC_ALL=C
+          refuse() {
+            echo "::error::$1"
+            exit 1
+          }
+          [[ $REF == refs/heads/main ]] || refuse "a deploy starts from main only"
+          [[ $TARGET == prod ]] || refuse "env must be prod"
+          [[ $VERSION =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$ ]] \
+            || refuse "version must be a release tag such as v1.2.3 or v1.2.3-rc.1"
+          # The tag must be on main. An older one passes, so that rolling back works.
+          commit=$(gh api "repos/$REPO/commits/refs/tags/$VERSION" --jq .sha) \
+            || refuse "the tag of this version cannot be read"
+          [[ $commit =~ ^[0-9a-f]{40}$ ]] || refuse "the tag of this version cannot be read"
+          ahead=$(gh api "repos/$REPO/compare/$GITHUB_SHA...$commit" --jq .ahead_by) \
+            || refuse "the tag cannot be compared with main"
+          [[ $ahead == 0 ]] || refuse "the tag of this version is not on main"
+
+  deploy:
+    needs: guard
+    runs-on: [self-hosted, linux, proxmox]
+    environment: prod
+    timeout-minutes: 20
+    concurrency:
+      group: deploy-prod
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      statuses: write
+    steps:
+      # The owner's own action, followed by its `v1` tag as in the owner's other repositories. Every other
+      # action is pinned by commit SHA.
+      - uses: NinjaGoldfinch/ninja-actions/deploy@v1
+        with:
+          service: melvor-bridge
+          version: ${{ inputs.version }}
+          asset: melvor-bridge-x86_64-linux.tar.gz
+          host: ${{ vars.DEPLOY_HOST }}
+          known-hosts: ${{ vars.DEPLOY_KNOWN_HOSTS }}
+          ssh-key: ${{ secrets.DEPLOY_SSH_KEY }}
+          set-status: prod/deployed
+          require-status: ''
+          unverified-reason: ''

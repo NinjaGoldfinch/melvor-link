@@ -1,0 +1,145 @@
+# A `v*` tag builds the bridge and publishes a GitHub release. It deploys nothing: that is deploy.yml.
+# A pull request that touches what a release is made of runs the build job only.
+name: release
+
+on:
+  push:
+    tags: ['v*']
+  pull_request:
+    paths:
+      - .github/workflows/release.yml
+      - .github/workflows/deploy.yml
+      - scripts/release-*
+      - deploy/**
+      - bridge/**
+      - Cargo.toml
+      - Cargo.lock
+      - rust-toolchain.toml
+
+permissions:
+  contents: read
+
+# Never cancels a tag's run: a cancelled `gh release create` can leave a draft release.
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+defaults:
+  run:
+    # With `pipefail`.
+    shell: bash
+
+jobs:
+  ci:
+    if: github.event_name == 'push'
+    uses: ./.github/workflows/ci.yml
+
+  build:
+    # Debian 13 with rustup, musl-tools, jq, gh, file, curl and shellcheck. No sudo and no .NET (README.md).
+    runs-on: [self-hosted, linux, proxmox]
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: The toolchain and the musl target
+        run: |
+          command -v musl-gcc > /dev/null || { echo "::error::musl-gcc is missing on this runner (musl-tools)"; exit 1; }
+          rustup toolchain install --no-self-update
+          rustup target add x86_64-unknown-linux-musl
+      # Neither `just check` nor a pull request reaches the tag's path, so the refusals are tried here.
+      - name: The release scripts refuse wrong input
+        run: |
+          shellcheck scripts/release-*.sh
+          refused() {
+            if "$@"; then
+              echo "::error::not refused: $*"
+              exit 1
+            fi
+          }
+          version=$(scripts/release-version.sh)
+          refused scripts/release-version.sh v0.0.0-wrong
+          refused scripts/release-version.sh "$version"
+          refused scripts/release-version.sh ''
+          scratch=$(mktemp -d)
+          trap 'rm -rf -- "$scratch"' EXIT
+          # A real program that is not a link, so that only the input under test is wrong.
+          program=$scratch/program
+          cp /bin/true "$program"
+          refused scripts/release-package.sh "$program" "$version" not-a-commit 2026-01-01T00:00:00Z "$scratch/out"
+          [[ ! -e $scratch/out ]] || { echo "::error::a refused package left files"; exit 1; }
+          mkdir "$scratch/full"
+          touch "$scratch/full/file"
+          refused scripts/release-package.sh "$program" "$version" 0123456789abcdef0123456789abcdef01234567 \
+            2026-01-01T00:00:00Z "$scratch/full"
+          [[ $(ls -A "$scratch/full") == file ]] || { echo "::error::a refused package changed the directory"; exit 1; }
+      - name: Version
+        id: version
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          if [[ $GITHUB_EVENT_NAME == push ]]; then
+            version=$(scripts/release-version.sh "$TAG")
+          else
+            version=$(scripts/release-version.sh)
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+      - name: Build a static binary
+        run: |
+          cargo build --release --locked -p melvor-bridge --target x86_64-unknown-linux-musl
+          kind=$(file -b target/x86_64-unknown-linux-musl/release/melvor-bridge)
+          echo "$kind"
+          [[ $kind == *'static-pie linked'* || $kind == *'statically linked'* ]] \
+            || { echo "::error::the binary is not static"; exit 1; }
+      - name: Smoke test
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: scripts/release-smoke-test.sh target/x86_64-unknown-linux-musl/release/melvor-bridge "$VERSION"
+      - name: Package
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          # The workspace can hold files from an earlier job.
+          rm -rf -- dist
+          # HEAD, not GITHUB_SHA: an annotated tag has an object id of its own.
+          commit=$(git rev-parse HEAD)
+          scripts/release-package.sh target/x86_64-unknown-linux-musl/release/melvor-bridge \
+            "$VERSION" "$commit" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" dist
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: github.event_name == 'push'
+        with:
+          name: release
+          path: |
+            dist/melvor-bridge-x86_64-linux.tar.gz
+            dist/SHA256SUMS
+          if-no-files-found: error
+
+  release:
+    if: github.event_name == 'push'
+    needs: [ci, build]
+    runs-on: [self-hosted, linux, proxmox]
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - name: Clear what an earlier job left
+        run: rm -rf -- "$RUNNER_TEMP/release"
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release
+          path: ${{ runner.temp }}/release
+      - name: Check the files and publish them
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          export LC_ALL=C
+          cd "$RUNNER_TEMP/release"
+          asset=melvor-bridge-x86_64-linux.tar.gz
+          sums=$(< SHA256SUMS)
+          [[ $sums =~ ^[0-9a-f]{64}\ \ melvor-bridge-x86_64-linux\.tar\.gz$ ]] \
+            || { echo "::error::SHA256SUMS does not list exactly the one tarball"; exit 1; }
+          sha256sum --check --strict SHA256SUMS
+          # An existing release makes this fail. Nothing here overwrites or deletes one.
+          gh release create "$TAG" "$asset" SHA256SUMS --repo "$REPO" --verify-tag --title "$TAG" --generate-notes

@@ -30,6 +30,8 @@ The plugin compiles against three DLLs in `/opt/melvor-refs`: a reference copy o
 
 `ci.yml` runs the same `just check` on `ngf-ci-ca1`, through a runner of this repository's own with the label `ci`. That server needs the .NET 10 SDK and `/opt/melvor-refs`, both put there by hand, as on the factory's box. No Windows runner is needed: the mod's DLL is the same whichever system builds it.
 
+`release.yml` and `deploy.yml` build the bridge's releases and deploy them on a second runner, with the labels `self-hosted`, `linux` and `proxmox`: Debian 13 on x86_64, with rustup, `musl-tools`, `jq`, `gh`, `file`, `curl` and `shellcheck`, a user without sudo, and no .NET.
+
 Keep this repository private. A public one would let a stranger's pull request run code on the runner.
 
 ## Installing on the PC
@@ -62,7 +64,7 @@ The file is outside the game's folder, so the mod folder can be shared without t
 
 ## Running the bridge
 
-It runs on the same server as `ninja-notify`, or on the PC to try it. It reads its settings from the environment only:
+It runs on the same server as `ninja-notify`. It builds and runs on Linux only. [deploy/README.md](deploy/README.md) has how it is released and deployed there. It reads its settings from the environment only:
 
 | Variable | Value |
 |---|---|
@@ -92,7 +94,7 @@ set -a; . ./bridge.env; set +a
 ./target/release/melvor-bridge
 ```
 
-A service manager can read the same file, as with systemd's `EnvironmentFile=`. `GET /healthz` answers with the version. When the bridge runs on a server, `address` in the mod's settings is the tunnel's `wss://` address. [docs/DESIGN.md](docs/DESIGN.md#the-bridge) has its limits.
+A service manager can read the same file, as with systemd's `EnvironmentFile=`. `GET /healthz` answers JSON with the version, such as `{"ok":true,"version":"0.1.0"}`. When the bridge runs on a server, `address` in the mod's settings is the tunnel's `wss://` address. [docs/DESIGN.md](docs/DESIGN.md#the-bridge) has its limits.
 
 ## After a game update
 

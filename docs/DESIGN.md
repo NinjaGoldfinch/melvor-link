@@ -127,7 +127,7 @@ A token is 32 to 1024 letters, digits and `-._~+/=`, and not the made-up one of 
 
 ### Connections
 
-- The WebSocket is at `/`. `GET /healthz` gives the version. There is no other route, and nothing over HTTP shows the snapshot.
+- The WebSocket is at `/`. `GET /healthz` answers JSON, `{"ok":true,"version":"0.1.0"}`, with the bridge's version. There is no other route, and nothing over HTTP shows the snapshot.
 - An `Origin` header gets 403. 16 connections may be without a good `hello`; the next gets 503.
 - The HTTP part has 10 seconds, at most 16 KB of headers and no keep-alive, and at most 64 connections are in it. More wait in the system's queue.
 - The `hello` (`v` 1, text, at most 4 KB) must come within 10 seconds of the upgrade. Anything else, or too slow, is closed with 1002; a wrong token with 1008; a replaced mod with 1000; a stopping bridge with 1001. After a close the bridge reads and drops for at most 5 seconds.
@@ -174,6 +174,21 @@ Read in `ninja-notify`'s code (commit 5bbcad2), not assumed:
 - Cloudflare ends the encryption and can read the mod's token. A program on the server that listens on the bridge's or the hub's port while that one is down gets the token sent there.
 - A panic stops the bridge. What was in memory is lost, and the service manager must start it again.
 
+### Release and deploy
+
+**Proposed.** A `v*` tag, which must be `v` and the version in `bridge/Cargo.toml`, runs the gate, builds a static `x86_64-unknown-linux-musl` binary and publishes a GitHub release with `melvor-bridge-x86_64-linux.tar.gz` and `SHA256SUMS`. It deploys nothing. The owner starts `deploy.yml` by hand with a tag. The `deploy` action of `ninja-actions` sends that release to `ninja-deploy` on the server, which unpacks it, restarts the unit and waits for `/healthz` to give the new version, or puts the release before back. The unit and the environment file are installed by hand ([deploy/README.md](../deploy/README.md)).
+
+`deploy.yml` refuses a run that is not from `main`, and a tag with a commit that `main` lacks. A branch can carry a changed copy of the file, so this rests on settings of the repository that the owner makes: `main` changes through pull requests only, the environment `prod` allows the branch `main` only, only the owner makes or moves `v*` tags, and releases are immutable.
+
+Accepted limits. What is said about `ninja-actions` was read there (commit 9d6ce2f, its `v1` tag, on 2026-12-30), not assumed.
+
+- Whoever can start `deploy.yml` on `main` can run any release with the bridge's tokens. GitHub does not enforce an environment's reviewers on a private repository on the owner's plan.
+- The build runs on a runner that also builds pull requests. `build`, `release` (with `contents: write`) and `deploy` (with the key) run there as the same lasting user. A pull request's build script or changed `scripts/release-*` runs as that user and can leave changes in its home (unpacked crate sources, which cargo does not check again, rustup, programs on `PATH`, the runner's own files), and so reach a later release's binary, the write token and the key.
+- Read in `infra/runner-add.sh`: that machine runs one runner for each of the owner's repositories, all as the one user `runner`. So the point above holds across repositories, both ways: a build in another repository can reach this one's key, and a build here can reach theirs.
+- No review comes first. Any branch of this repository can carry a workflow that names that runner, and Dependabot's crate updates are built there before anyone has read them, because `Cargo.lock` is among the paths of `release.yml`.
+- What the key gives: any uploaded release runs as the unit's user, inside the unit's limits, with both tokens. It cannot change the unit or the environment file. That is why both are installed by hand and never deployed.
+- `ninja-actions` is followed by a moving tag: whoever can move `v1` there gets the key at the next deploy.
+
 ## Read in the game's code (save version 0.11.9)
 
 - **.NET.** The game's DLL is built for .NET 10 and Godot 4.8, and uses `System.Net.Http` and `System.Net.WebSockets`, but not `System.Net.WebSockets.Client`, which the mod needs. The owner has seen that file on the PC, in the game's data folder and in the loader's.
@@ -206,9 +221,10 @@ Read in `ninja-notify`'s code (commit 5bbcad2), not assumed:
 - After a sleep of almost 6 minutes in a magic fight, `runs_out_at` was null on waking and came back 11 minutes later at a sensible value, with no false alert.
 - With use counted from combat's own events, both runes were within 1% of the footer and food within 5% after 12 minutes, and selling half of one rune halved that rune's time only.
 
+- An encrypted connection from inside the game works (the owner's test, 2026-12-30): the mod reached a public `wss://` address, which answered with an HTTP status.
+
 ## Only the running game can show
 
 - That new values match the screen.
 - `runs_out_at` for ammo (not yet checked).
-- Whether an encrypted connection works inside the game. (The owner has seen `System.Net.WebSockets.Client` on the PC, in the game's data folder and in the loader's.)
 - How long a snapshot takes on a large save.

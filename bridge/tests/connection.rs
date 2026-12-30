@@ -395,7 +395,12 @@ async fn http_before_the_upgrade() {
     };
     let health = get("/healthz").await;
     assert!(health.starts_with("HTTP/1.1 200"));
-    assert!(health.ends_with(&format!("\r\n\r\n{}", env!("CARGO_PKG_VERSION"))));
+    let version = env!("CARGO_PKG_VERSION");
+    assert!(health.ends_with(&format!(
+        "\r\n\r\n{{\"ok\":true,\"version\":\"{version}\"}}"
+    )));
+    let lower = health.to_ascii_lowercase();
+    assert!(lower.contains("\r\ncontent-type: application/json\r\n"));
     assert!(health.to_ascii_lowercase().contains("connection: close"));
     for path in ["/snapshot", "/status", "/healthz/x"] {
         assert!(get(path).await.starts_with("HTTP/1.1 404"), "{path}");
