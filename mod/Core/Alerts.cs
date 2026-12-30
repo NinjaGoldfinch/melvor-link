@@ -1,13 +1,17 @@
 namespace MelvorLink.Core;
 
 /// <summary>
-/// Evaluates snapshots and deaths against thresholds to produce open, worsened, and resolved alert events.
+/// Evaluates snapshots and deaths against thresholds to produce open and resolved alert events.
 /// </summary>
 public sealed class Alerts(string session, AlertSettings? settings = null)
 {
     const string Service = "melvor-idle-2";
 
-    static readonly string[] AlertOrder = ["food", "ammo", "runes", "supply", "idle", "farming", "wine", "ranching", "bank"];
+    static readonly string[] AlertOrder =
+    [
+        "food", "food_out", "ammo", "ammo_out", "runes", "runes_out",
+        "supply", "idle", "farming", "wine", "wine_out", "ranching", "bank", "bank_full",
+    ];
 
     readonly AlertSettings _settings = settings ?? new AlertSettings();
     readonly Dictionary<string, OpenAlert> _open = new(StringComparer.Ordinal);
@@ -21,12 +25,18 @@ public sealed class Alerts(string session, AlertSettings? settings = null)
     bool _settled;
     bool _actionSeen;
     (string SkillId, string Target)? _lastAction;
+    bool _hasPrevSnapshot;
+    (string SkillId, string Target)? _prevSnapshotAction;
+    ActionInfo? _lastSeenAction;
+    DateTimeOffset? _lastSeenActionAt;
+    DateTimeOffset? _lastSeenActionStart;
+    string? _lastEnemy;
     DateTimeOffset? _idleSince;
     DateTimeOffset? _farmingReadySince;
     DateTimeOffset? _ranchingSince;
 
     sealed record OpenAlert(
-        int Level, string Severity, string Kind, string? ItemId = null, int? Quantity = null, string? ItemName = null);
+        string Severity, string Kind, string? ItemId = null, int? Quantity = null, string? ItemName = null);
 
     public IReadOnlyList<AlertEvent> Update(Snapshot snapshot)
     {
@@ -43,11 +53,18 @@ public sealed class Alerts(string session, AlertSettings? settings = null)
         {
             _first = null;
             _settled = false;
+            _hasPrevSnapshot = false;
+            _prevSnapshotAction = null;
+            _lastSeenActionStart = null;
             ClearWaits();
         }
 
         _character = snapshot.Character;
         _last = at;
+        _lastEnemy = snapshot.Combat != null && snapshot.Action is { SkillId: "MelvorBase:Combat" } act
+            ? act.Target
+            : null;
+        TrackSeenAction(snapshot.Action, at);
 
         if (!_settled)
         {
@@ -73,10 +90,13 @@ public sealed class Alerts(string session, AlertSettings? settings = null)
     {
         _actionSeen = false;
         _idleSince = null;
+        _prevSnapshotAction = null;
+        _lastSeenAction = null;
+        _lastSeenActionAt = null;
+        _lastSeenActionStart = null;
 
-        string title = death.ItemId != null && death.Quantity != null
-            ? $"Died, lost {death.Quantity} {death.ItemId}"
-            : "Died, lost nothing";
+        string? enemy = death.Character == _character ? _lastEnemy : null;
+        (string title, string? body) = AlertText.Death(enemy, death);
 
         var fields = new Dictionary<string, object?>
         {
@@ -85,7 +105,7 @@ public sealed class Alerts(string session, AlertSettings? settings = null)
             ["quantity"] = death.Quantity,
         };
 
-        return [NewEvent("death", "combat.death", "error", state: null, dedupeKey: null, title, fields, death.At)];
+        return [NewEvent("death", "combat.death", "error", state: null, dedupeKey: null, title, body, fields, death.At)];
     }
 
     public IReadOnlyList<AlertEvent> Closed(DateTimeOffset at)
@@ -96,6 +116,27 @@ public sealed class Alerts(string session, AlertSettings? settings = null)
         return events;
     }
 
+    void TrackSeenAction(ActionInfo? action, DateTimeOffset at)
+    {
+        if (action is { } current)
+        {
+            var key = (current.SkillId, current.Target);
+            if (!_hasPrevSnapshot)
+                _lastSeenActionStart = null;
+            else if (_prevSnapshotAction != key)
+                _lastSeenActionStart = at;
+
+            _lastSeenAction = current;
+            _lastSeenActionAt = at;
+            _prevSnapshotAction = key;
+        }
+        else
+        {
+            _prevSnapshotAction = null;
+        }
+        _hasPrevSnapshot = true;
+    }
+
     void Reset()
     {
         _character = null;
@@ -104,6 +145,12 @@ public sealed class Alerts(string session, AlertSettings? settings = null)
         _settled = false;
         _actionSeen = false;
         _lastAction = null;
+        _hasPrevSnapshot = false;
+        _prevSnapshotAction = null;
+        _lastSeenAction = null;
+        _lastSeenActionAt = null;
+        _lastSeenActionStart = null;
+        _lastEnemy = null;
         ClearWaits();
         _open.Clear();
     }
@@ -119,10 +166,13 @@ public sealed class Alerts(string session, AlertSettings? settings = null)
 
     void ResolveAll(string character, DateTimeOffset at, List<AlertEvent> events)
     {
+        (string title, string? body) = AlertText.CharacterClosed(character);
         foreach (string name in AlertOrder)
         {
             if (!_open.Remove(name, out OpenAlert? open)) continue;
-            events.Add(ResolveEvent(name, open, character, at, EmptyFields(name, character), "Character closed"));
+            events.Add(NewEvent(
+                name, open.Kind, open.Severity, "resolved", DedupeKey(character, name),
+                title, body, EmptyFields(name, character), at));
         }
     }
 
@@ -130,57 +180,86 @@ public sealed class Alerts(string session, AlertSettings? settings = null)
     {
         if (snapshot.Combat is not { } combat)
         {
-            ResolveIfOpen("food", snapshot.Character, snapshot.TakenAt, "The fight ended",
-                SupplyFields(snapshot.Character, null, null, null), events);
+            (string title, string? body) = AlertText.FightEnded(snapshot.Character, snapshot.Action);
+            var fields = SupplyFields(snapshot.Character, null, null, null);
+            ResolveIfOpen("food", snapshot.Character, snapshot.TakenAt, title, body, fields, events);
+            ResolveIfOpen("food_out", snapshot.Character, snapshot.TakenAt, title, body, fields, events);
             return;
         }
 
         if (combat.Food is not { } food)
         {
-            OpenOrWorsen("food", "combat.food_low", 2, "error", snapshot.Character, snapshot.TakenAt,
-                "No food selected", SupplyFields(snapshot.Character, null, 0, null), events, itemId: null, quantity: 0);
+            OpenWorse(
+                "food", "food_out", "combat.food_out", "error", snapshot.Character, snapshot.TakenAt,
+                AlertText.FoodOut(combat.Hp, combat.MaxHp, snapshot.Character, snapshot.Action),
+                SupplyFields(snapshot.Character, null, 0, null),
+                low => (
+                    AlertText.HasRunOut(low.ItemName, low.ItemId, snapshot.Character, snapshot.Action),
+                    SupplyFields(snapshot.Character, low.ItemId, 0, null)),
+                events, itemId: null, quantity: 0, itemName: null);
             return;
         }
 
-        EvaluateSupply("food", "combat.food_low", "Food", food, snapshot.Character, snapshot.TakenAt, events);
+        EvaluateSupply(
+            "food", "food_out", "combat.food_low", "combat.food_out", "🍖", food, snapshot, events);
     }
 
     void EvaluateAmmo(Snapshot snapshot, List<AlertEvent> events)
     {
         if (snapshot.Combat is not { } combat)
         {
-            ResolveIfOpen("ammo", snapshot.Character, snapshot.TakenAt, "The fight ended",
-                SupplyFields(snapshot.Character, null, null, null), events);
+            (string title, string? body) = AlertText.FightEnded(snapshot.Character, snapshot.Action);
+            var fields = SupplyFields(snapshot.Character, null, null, null);
+            ResolveIfOpen("ammo", snapshot.Character, snapshot.TakenAt, title, body, fields, events);
+            ResolveIfOpen("ammo_out", snapshot.Character, snapshot.TakenAt, title, body, fields, events);
             return;
         }
 
         if (combat.Ammo is not { } ammo)
         {
-            ResolveIfOpen("ammo", snapshot.Character, snapshot.TakenAt, "No ammo needed",
-                SupplyFields(snapshot.Character, null, null, null), events);
+            var fields = SupplyFields(snapshot.Character, null, null, null);
+            foreach (string key in (ReadOnlySpan<string>)["ammo", "ammo_out"])
+            {
+                if (_open.Remove(key, out OpenAlert? open))
+                {
+                    (string title, string? body) = AlertText.NoLongerUsed(
+                        open.ItemName, open.ItemId, snapshot.Character, snapshot.Action);
+                    events.Add(NewEvent(
+                        key, open.Kind, open.Severity, "resolved", DedupeKey(snapshot.Character, key),
+                        title, body, fields, snapshot.TakenAt));
+                }
+            }
             return;
         }
 
-        EvaluateSupply("ammo", "combat.ammo_low", "Ammo", ammo, snapshot.Character, snapshot.TakenAt, events);
+        EvaluateSupply(
+            "ammo", "ammo_out", "combat.ammo_low", "combat.ammo_out", "🏹", ammo, snapshot, events);
     }
 
     void EvaluateSupply(
-        string name, string kind, string label, Supply supply,
-        string character, DateTimeOffset at, List<AlertEvent> events)
+        string lowName, string outName, string lowKind, string outKind, string emoji,
+        Supply supply, Snapshot snapshot, List<AlertEvent> events)
     {
+        string character = snapshot.Character;
+        DateTimeOffset at = snapshot.TakenAt;
         var fields = SupplyFields(character, supply.Id, supply.Quantity, supply.RunsOutAt);
 
-        if (_open.TryGetValue(name, out OpenAlert? open) && IsSupplyResolved(supply, open, at))
-        {
-            _open.Remove(name);
-            events.Add(ResolveEvent(name, open, character, at, fields));
-            return;
-        }
+        if (TryResolveSupply(outName, isLow: false, supply, snapshot, fields, events)) return;
+        if (TryResolveSupply(lowName, isLow: true, supply, snapshot, fields, events)) return;
 
         if (supply.Quantity <= 0)
         {
-            OpenOrWorsen(name, kind, 2, "error", character, at, $"No {label.ToLowerInvariant()} left",
-                fields, events, supply.Id, supply.Quantity);
+            (string Title, string? Body) outText = outName == "food_out"
+                ? AlertText.FoodOut(snapshot.Combat!.Hp, snapshot.Combat.MaxHp, character, snapshot.Action)
+                : AlertText.AmmoOut(character, snapshot.Action);
+
+            OpenWorse(
+                lowName, outName, outKind, "error", character, at, outText, fields,
+                low => outName == "food_out"
+                    ? (AlertText.HasRunOut(supply.Name, supply.Id, character, snapshot.Action), fields)
+                    : (AlertText.HasRunOut(low.ItemName, low.ItemId, character, snapshot.Action),
+                        SupplyFields(character, low.ItemId, supply.Quantity, supply.RunsOutAt)),
+                events, supply.Id, supply.Quantity, supply.Name);
             return;
         }
 
@@ -188,9 +267,32 @@ public sealed class Alerts(string session, AlertSettings? settings = null)
             || (supply.RunsOutAt is { } runsOut && runsOut - at <= _settings.SupplyOpenTime);
         if (low)
         {
-            OpenOrWorsen(name, kind, 1, "warn", character, at, $"Low {label.ToLowerInvariant()}: {supply.Quantity} left",
-                fields, events, supply.Id, supply.Quantity);
+            (string Title, string? Body) lowText = AlertText.SupplyOpen(
+                emoji, supply.Name, supply.Id, supply.Quantity, supply.RunsOutAt, at, nextLine: null,
+                character, snapshot.Action);
+            OpenLow(lowName, outName, lowKind, "warn", character, at, lowText, fields, events,
+                supply.Id, supply.Quantity, supply.Name);
         }
+    }
+
+    bool TryResolveSupply(
+        string name, bool isLow, Supply supply, Snapshot snapshot,
+        Dictionary<string, object?> fields, List<AlertEvent> events)
+    {
+        if (!_open.TryGetValue(name, out OpenAlert? open) || !IsSupplyResolved(supply, open, snapshot.TakenAt))
+            return false;
+
+        _open.Remove(name);
+        (string title, string? body) = isLow && supply.Id != open.ItemId
+            ? AlertText.NoLongerUsed(open.ItemName, open.ItemId, snapshot.Character, snapshot.Action)
+            : AlertText.Restocked(
+                supply.Name, supply.Id, supply.Quantity, supply.RunsOutAt, snapshot.TakenAt,
+                snapshot.Character, snapshot.Action);
+
+        events.Add(NewEvent(
+            name, open.Kind, open.Severity, "resolved", DedupeKey(snapshot.Character, name),
+            title, body, fields, snapshot.TakenAt));
+        return true;
     }
 
     bool IsSupplyResolved(Supply supply, OpenAlert open, DateTimeOffset at)
@@ -209,15 +311,27 @@ public sealed class Alerts(string session, AlertSettings? settings = null)
     {
         if (snapshot.Combat is not { } combat)
         {
-            ResolveIfOpen("runes", snapshot.Character, snapshot.TakenAt, "The fight ended",
-                RuneFields(snapshot.Character, null, null, null, null), events);
+            (string title, string? body) = AlertText.FightEnded(snapshot.Character, snapshot.Action);
+            var fields = RuneFields(snapshot.Character, null, null, null, null);
+            ResolveIfOpen("runes", snapshot.Character, snapshot.TakenAt, title, body, fields, events);
+            ResolveIfOpen("runes_out", snapshot.Character, snapshot.TakenAt, title, body, fields, events);
             return;
         }
 
         if (combat.Spell is not { } spell || spell.Runes.Count == 0)
         {
-            ResolveIfOpen("runes", snapshot.Character, snapshot.TakenAt, "No runes needed",
-                RuneFields(snapshot.Character, combat.Spell?.Id, null, null, null), events);
+            var fields = RuneFields(snapshot.Character, combat.Spell?.Id, null, null, null);
+            foreach (string key in (ReadOnlySpan<string>)["runes", "runes_out"])
+            {
+                if (_open.Remove(key, out OpenAlert? open))
+                {
+                    (string title, string? body) = AlertText.NoLongerUsed(
+                        open.ItemName, open.ItemId, snapshot.Character, snapshot.Action);
+                    events.Add(NewEvent(
+                        key, open.Kind, open.Severity, "resolved", DedupeKey(snapshot.Character, key),
+                        title, body, fields, snapshot.TakenAt));
+                }
+            }
             return;
         }
 
@@ -228,21 +342,39 @@ public sealed class Alerts(string session, AlertSettings? settings = null)
             .ThenBy(r => r.RunsOutAt ?? DateTimeOffset.MaxValue)
             .FirstOrDefault();
 
-        if (_open.TryGetValue("runes", out OpenAlert? open) && uncastable == null && AreRunesResolved(spell, open, at))
+        if (uncastable == null)
         {
-            _open.Remove("runes");
-            RuneSupply? shown = spell.Runes.FirstOrDefault(r => r.Id == open.ItemId);
-            events.Add(ResolveEvent("runes", open, snapshot.Character, at,
-                RuneFields(snapshot.Character, spell.Id, shown?.Id ?? open.ItemId, shown?.Quantity, shown?.RunsOutAt)));
-            return;
+            foreach (string key in (ReadOnlySpan<string>)["runes_out", "runes"])
+            {
+                if (_open.TryGetValue(key, out OpenAlert? open) && AreRunesResolved(spell, open, at))
+                {
+                    _open.Remove(key);
+                    RuneSupply? shown = spell.Runes.FirstOrDefault(r => r.Id == open.ItemId);
+                    (string title, string? body) = shown != null
+                        ? AlertText.Restocked(
+                            shown.Name, shown.Id, shown.Quantity, shown.RunsOutAt, at,
+                            snapshot.Character, snapshot.Action)
+                        : AlertText.NoLongerUsed(open.ItemName, open.ItemId, snapshot.Character, snapshot.Action);
+                    events.Add(NewEvent(
+                        key, open.Kind, open.Severity, "resolved", DedupeKey(snapshot.Character, key),
+                        title, body,
+                        RuneFields(snapshot.Character, spell.Id, shown?.Id ?? open.ItemId, shown?.Quantity, shown?.RunsOutAt),
+                        at));
+                    return;
+                }
+            }
         }
 
         if (uncastable != null)
         {
-            OpenOrWorsen("runes", "combat.runes_low", 2, "error", snapshot.Character, at,
-                $"Not enough {uncastable.Id} to cast",
-                RuneFields(snapshot.Character, spell.Id, uncastable.Id, uncastable.Quantity, uncastable.RunsOutAt),
-                events, uncastable.Id, uncastable.Quantity);
+            var fields = RuneFields(snapshot.Character, spell.Id, uncastable.Id, uncastable.Quantity, uncastable.RunsOutAt);
+            (string Title, string? Body) outText = AlertText.RunesOut(
+                spell.Name, spell.Id, uncastable.Name, uncastable.Id, uncastable.Quantity, uncastable.PerCast,
+                snapshot.Character, snapshot.Action);
+            OpenWorse(
+                "runes", "runes_out", "combat.runes_out", "error", snapshot.Character, at, outText, fields,
+                _ => (AlertText.HasRunOut(uncastable.Name, uncastable.Id, snapshot.Character, snapshot.Action), fields),
+                events, uncastable.Id, uncastable.Quantity, uncastable.Name);
             return;
         }
 
@@ -252,10 +384,20 @@ public sealed class Alerts(string session, AlertSettings? settings = null)
             .FirstOrDefault();
         if (soonest?.RunsOutAt is { } runsOut && runsOut - at <= _settings.SupplyOpenTime)
         {
-            OpenOrWorsen("runes", "combat.runes_low", 1, "warn", snapshot.Character, at,
-                $"Low runes: {soonest.Id} ({soonest.Quantity} left)",
+            RuneSupply? next = spell.Runes
+                .Where(r => !string.Equals(r.Id, soonest.Id, StringComparison.Ordinal)
+                    && r.RunsOutAt is { } t && t >= at && t - at <= TimeSpan.FromHours(24))
+                .OrderBy(r => r.RunsOutAt!.Value)
+                .ThenBy(r => r.Id, StringComparer.Ordinal)
+                .FirstOrDefault();
+            string? nextLine = next != null ? AlertText.NextSupplyLine(next.Name, next.Id, next.RunsOutAt, at) : null;
+            (string Title, string? Body) lowText = AlertText.SupplyOpen(
+                "🔮", soonest.Name, soonest.Id, soonest.Quantity, soonest.RunsOutAt, at, nextLine,
+                snapshot.Character, snapshot.Action);
+            OpenLow(
+                "runes", "runes_out", "combat.runes_low", "warn", snapshot.Character, at, lowText,
                 RuneFields(snapshot.Character, spell.Id, soonest.Id, soonest.Quantity, soonest.RunsOutAt),
-                events, soonest.Id, soonest.Quantity);
+                events, soonest.Id, soonest.Quantity, soonest.Name);
         }
     }
 
@@ -291,9 +433,10 @@ public sealed class Alerts(string session, AlertSettings? settings = null)
             _armedSupplies.Clear();
             if (_open.Remove("supply", out OpenAlert? prev))
             {
-                events.Add(NewEvent("supply", prev.Kind, prev.Severity, "resolved",
-                    DedupeKey(snapshot.Character, "supply"), "The activity ended",
-                    ActivitySupplyFields(snapshot.Character, prev.ItemId, prev.ItemName, null, null), at));
+                (string title, string? body) = AlertText.ActivityEnded(snapshot.Character, snapshot.Action);
+                events.Add(NewEvent(
+                    "supply", prev.Kind, prev.Severity, "resolved", DedupeKey(snapshot.Character, "supply"),
+                    title, body, ActivitySupplyFields(snapshot.Character, prev.ItemId, prev.ItemName, null, null), at));
             }
             _lastAction = currentAction;
         }
@@ -325,16 +468,23 @@ public sealed class Alerts(string session, AlertSettings? settings = null)
             if (current == null)
             {
                 _open.Remove("supply");
-                events.Add(ResolveEvent("supply", open, snapshot.Character, at,
-                    ActivitySupplyFields(snapshot.Character, open.ItemId, open.ItemName, null, null),
-                    $"{open.ItemName} is no longer used"));
+                (string title, string? body) = AlertText.NoLongerUsed(
+                    open.ItemName, open.ItemId, snapshot.Character, snapshot.Action);
+                events.Add(NewEvent(
+                    "supply", open.Kind, open.Severity, "resolved", DedupeKey(snapshot.Character, "supply"),
+                    title, body, ActivitySupplyFields(snapshot.Character, open.ItemId, open.ItemName, null, null), at));
             }
             else if (current.RunsOutAt is { } runsOut && runsOut - at > _settings.SupplyResolveTime)
             {
                 _open.Remove("supply");
-                events.Add(ResolveEvent("supply", open, snapshot.Character, at,
+                (string title, string? body) = AlertText.Restocked(
+                    current.Name, current.Id, current.Quantity, current.RunsOutAt, at,
+                    snapshot.Character, snapshot.Action);
+                events.Add(NewEvent(
+                    "supply", open.Kind, open.Severity, "resolved", DedupeKey(snapshot.Character, "supply"),
+                    title, body,
                     ActivitySupplyFields(snapshot.Character, open.ItemId, open.ItemName, current.Quantity, current.RunsOutAt),
-                    $"{open.ItemName} is no longer low"));
+                    at));
             }
             return;
         }
@@ -350,42 +500,95 @@ public sealed class Alerts(string session, AlertSettings? settings = null)
         if (soonest != null)
         {
             _armedSupplies.Remove(soonest.Id);
-            OpenOrWorsen("supply", "activity.supply_low", 1, "warn", snapshot.Character, at,
-                $"Low {soonest.Name}: {soonest.Quantity} left",
+            List<UsedSupply> lowSupplies = supplies
+                .Where(s => s.RunsOutAt is { } runsOut && runsOut - at <= _settings.SupplyOpenTime)
+                .OrderBy(s => s.RunsOutAt!.Value)
+                .ThenBy(s => s.Id, StringComparer.Ordinal)
+                .ToList();
+
+            (string Title, string? Body) text;
+            if (lowSupplies.Count >= 2)
+            {
+                text = AlertText.MultiSupplyOpen(lowSupplies, at, snapshot.Character, snapshot.Action);
+            }
+            else
+            {
+                string emoji = active.SkillId == "MelvorBase:Hunting"
+                    ? "🪤"
+                    : soonest.Kind == "currency" && snapshot.Combat != null
+                        ? "🙏"
+                        : "📦";
+                UsedSupply? next = supplies
+                    .Where(s => !string.Equals(s.Id, soonest.Id, StringComparison.Ordinal)
+                        && s.RunsOutAt is { } t && t >= at && t - at <= TimeSpan.FromHours(24))
+                    .OrderBy(s => s.RunsOutAt!.Value)
+                    .ThenBy(s => s.Id, StringComparer.Ordinal)
+                    .FirstOrDefault();
+                string? nextLine = next != null ? AlertText.NextSupplyLine(next.Name, next.Id, next.RunsOutAt, at) : null;
+                text = AlertText.SupplyOpen(
+                    emoji, soonest.Name, soonest.Id, soonest.Quantity, soonest.RunsOutAt, at, nextLine,
+                    snapshot.Character, snapshot.Action);
+            }
+
+            _open["supply"] = new OpenAlert("warn", "activity.supply_low", soonest.Id, ItemName: soonest.Name);
+            events.Add(NewEvent(
+                "supply", "activity.supply_low", "warn", "open", DedupeKey(snapshot.Character, "supply"),
+                text.Title, text.Body,
                 ActivitySupplyFields(snapshot.Character, soonest.Id, soonest.Name, soonest.Quantity, soonest.RunsOutAt),
-                events, soonest.Id, itemName: soonest.Name);
+                at));
         }
     }
 
     void EvaluateIdle(Snapshot snapshot, List<AlertEvent> events)
     {
+        var fields = new Dictionary<string, object?> { ["character"] = snapshot.Character };
         if (snapshot.Action != null)
         {
             _actionSeen = true;
             _idleSince = null;
-            ResolveIfOpen("idle", snapshot.Character, snapshot.TakenAt, "Action started",
-                new Dictionary<string, object?> { ["character"] = snapshot.Character }, events);
+            (string title, string? body) = AlertText.IdleResolved(snapshot.Character, snapshot.Action);
+            ResolveIfOpen("idle", snapshot.Character, snapshot.TakenAt, title, body, fields, events);
             return;
         }
 
         if (!_actionSeen) return;
 
-        UpdateTimedAlert(
-            ref _idleSince, _settings.Idle, active: true,
-            "idle", "activity.idle", "warn", snapshot.Character, snapshot.TakenAt,
-            "No active action", "Action started",
-            new Dictionary<string, object?> { ["character"] = snapshot.Character }, events);
+        _idleSince ??= snapshot.TakenAt;
+        if (snapshot.TakenAt - _idleSince.Value < _settings.Idle || _open.ContainsKey("idle")) return;
+
+        TimeSpan? duration = _lastSeenActionStart is { } start && _lastSeenActionAt is { } end && end >= start
+            ? end - start
+            : null;
+        ActionInfo last = _lastSeenAction ?? new ActionInfo("", "");
+        (string openTitle, string? openBody) = AlertText.IdleOpen(last, duration, snapshot.Character, snapshot.Action);
+        _open["idle"] = new OpenAlert("warn", "activity.idle");
+        events.Add(NewEvent(
+            "idle", "activity.idle", "warn", "open", DedupeKey(snapshot.Character, "idle"),
+            openTitle, openBody, fields, snapshot.TakenAt));
     }
 
     void EvaluateFarming(Snapshot snapshot, List<AlertEvent> events)
     {
         if (snapshot.Farming is not { } farming) return;
-        string openTitle = farming.Ready == 1 ? "1 farming plot ready" : $"{farming.Ready} farming plots ready";
-        UpdateTimedAlert(
-            ref _farmingReadySince, _settings.Farming, farming.Ready > 0,
-            "farming", "farming.ready", "info", snapshot.Character, snapshot.TakenAt,
-            openTitle, "No farming plots ready",
-            new Dictionary<string, object?> { ["character"] = snapshot.Character, ["ready"] = farming.Ready }, events);
+        var fields = new Dictionary<string, object?> { ["character"] = snapshot.Character, ["ready"] = farming.Ready };
+        if (farming.Ready <= 0)
+        {
+            _farmingReadySince = null;
+            (string title, string? body) = AlertText.FarmingResolved(snapshot.Character, snapshot.Action);
+            ResolveIfOpen("farming", snapshot.Character, snapshot.TakenAt, title, body, fields, events);
+            return;
+        }
+
+        _farmingReadySince ??= snapshot.TakenAt;
+        if (snapshot.TakenAt - _farmingReadySince.Value < _settings.Farming || _open.ContainsKey("farming")) return;
+
+        (string openTitle, string? openBody) = AlertText.FarmingOpen(
+            farming.Ready, farming.Growing, farming.NextReadyAt, snapshot.TakenAt,
+            snapshot.Character, snapshot.Action);
+        _open["farming"] = new OpenAlert("info", "farming.ready");
+        events.Add(NewEvent(
+            "farming", "farming.ready", "info", "open", DedupeKey(snapshot.Character, "farming"),
+            openTitle, openBody, fields, snapshot.TakenAt));
     }
 
     void EvaluateWine(Snapshot snapshot, List<AlertEvent> events)
@@ -394,14 +597,26 @@ public sealed class Alerts(string session, AlertSettings? settings = null)
         IReadOnlyList<Supply> items = farming.AutomationItems ?? [];
         DateTimeOffset at = snapshot.TakenAt;
 
-        if (_open.TryGetValue("wine", out OpenAlert? open) && IsWineResolved(items, at))
+        if (IsWineResolved(items, at))
         {
-            _open.Remove("wine");
-            Supply? shown = items.FirstOrDefault(i => i.Id == open.ItemId);
-            string? title = shown == null ? "No automation uses it now" : null;
-            events.Add(ResolveEvent("wine", open, snapshot.Character, at,
-                SupplyFields(snapshot.Character, shown?.Id ?? open.ItemId, shown?.Quantity, shown?.RunsOutAt), title));
-            return;
+            foreach (string key in (ReadOnlySpan<string>)["wine_out", "wine"])
+            {
+                if (_open.Remove(key, out OpenAlert? open))
+                {
+                    Supply? shown = items.FirstOrDefault(i => i.Id == open.ItemId);
+                    (string title, string? body) = shown == null
+                        ? AlertText.NoLongerUsed(open.ItemName, open.ItemId, snapshot.Character, snapshot.Action)
+                        : AlertText.Restocked(
+                            shown.Name, shown.Id, shown.Quantity, shown.RunsOutAt, at,
+                            snapshot.Character, snapshot.Action);
+                    events.Add(NewEvent(
+                        key, open.Kind, open.Severity, "resolved", DedupeKey(snapshot.Character, key),
+                        title, body,
+                        SupplyFields(snapshot.Character, shown?.Id ?? open.ItemId, shown?.Quantity, shown?.RunsOutAt),
+                        at));
+                    return;
+                }
+            }
         }
 
         Supply? worse = items
@@ -410,10 +625,13 @@ public sealed class Alerts(string session, AlertSettings? settings = null)
             .FirstOrDefault();
         if (worse != null)
         {
-            OpenOrWorsen("wine", "farming.wine_low", 2, "warn", snapshot.Character, at,
-                $"Out of automation item: {worse.Id}",
-                SupplyFields(snapshot.Character, worse.Id, worse.Quantity, worse.RunsOutAt),
-                events, worse.Id, worse.Quantity);
+            var fields = SupplyFields(snapshot.Character, worse.Id, worse.Quantity, worse.RunsOutAt);
+            (string Title, string? Body) outText = AlertText.WineOut(
+                worse.Name, worse.Id, farming.Empty, snapshot.Character, snapshot.Action);
+            OpenWorse(
+                "wine", "wine_out", "farming.wine_out", "warn", snapshot.Character, at, outText, fields,
+                _ => (AlertText.HasRunOut(worse.Name, worse.Id, snapshot.Character, snapshot.Action), fields),
+                events, worse.Id, worse.Quantity, worse.Name);
             return;
         }
 
@@ -423,10 +641,13 @@ public sealed class Alerts(string session, AlertSettings? settings = null)
             .FirstOrDefault();
         if (soonest?.RunsOutAt is { } runsOut && runsOut - at <= _settings.WineOpenTime)
         {
-            OpenOrWorsen("wine", "farming.wine_low", 1, "info", snapshot.Character, at,
-                $"Low automation item: {soonest.Id}",
+            (string Title, string? Body) lowText = AlertText.SupplyOpen(
+                "🍷", soonest.Name, soonest.Id, soonest.Quantity, soonest.RunsOutAt, at, nextLine: null,
+                snapshot.Character, snapshot.Action);
+            OpenLow(
+                "wine", "wine_out", "farming.wine_low", "info", snapshot.Character, at, lowText,
                 SupplyFields(snapshot.Character, soonest.Id, soonest.Quantity, soonest.RunsOutAt),
-                events, soonest.Id, soonest.Quantity);
+                events, soonest.Id, soonest.Quantity, soonest.Name);
         }
     }
 
@@ -437,102 +658,114 @@ public sealed class Alerts(string session, AlertSettings? settings = null)
     void EvaluateRanching(Snapshot snapshot, List<AlertEvent> events)
     {
         if (snapshot.Ranching is not { } ranching) return;
-        UpdateTimedAlert(
-            ref _ranchingSince, _settings.Ranching, ranching.NeedsAttention,
-            "ranching", "ranching.attention", "info", snapshot.Character, snapshot.TakenAt,
-            "Ranching needs attention", "Ranching no longer needs attention",
-            new Dictionary<string, object?> { ["character"] = snapshot.Character, ["animals"] = ranching.Animals }, events);
+        var fields = new Dictionary<string, object?> { ["character"] = snapshot.Character, ["animals"] = ranching.Animals };
+        if (!ranching.NeedsAttention)
+        {
+            _ranchingSince = null;
+            (string title, string? body) = AlertText.RanchingResolved(snapshot.Character, snapshot.Action);
+            ResolveIfOpen("ranching", snapshot.Character, snapshot.TakenAt, title, body, fields, events);
+            return;
+        }
+
+        _ranchingSince ??= snapshot.TakenAt;
+        if (snapshot.TakenAt - _ranchingSince.Value < _settings.Ranching || _open.ContainsKey("ranching")) return;
+
+        (string openTitle, string? openBody) = AlertText.RanchingOpen(snapshot.Character, snapshot.Action);
+        _open["ranching"] = new OpenAlert("info", "ranching.attention");
+        events.Add(NewEvent(
+            "ranching", "ranching.attention", "info", "open", DedupeKey(snapshot.Character, "ranching"),
+            openTitle, openBody, fields, snapshot.TakenAt));
     }
 
     void EvaluateBank(Snapshot snapshot, List<AlertEvent> events)
     {
         if (snapshot.Bank is not { } bank) return;
         int free = bank.Max - bank.Used;
-        var fields = new Dictionary<string, object?>
-        {
-            ["character"] = snapshot.Character,
-            ["used"] = bank.Used,
-            ["max"] = bank.Max,
-            ["free"] = free,
-        };
+        var fields = BankFields(snapshot.Character, bank.Used, bank.Max, free);
 
-        if (_open.TryGetValue("bank", out OpenAlert? open) && free > _settings.BankResolveFree)
+        if (free > _settings.BankResolveFree)
         {
-            _open.Remove("bank");
-            events.Add(ResolveEvent("bank", open, snapshot.Character, snapshot.TakenAt, fields));
-            return;
+            (string title, string? body) = AlertText.BankResolved(free, bank.Max, snapshot.Character, snapshot.Action);
+            if (_open.ContainsKey("bank_full"))
+            {
+                ResolveIfOpen("bank_full", snapshot.Character, snapshot.TakenAt, title, body, fields, events);
+                return;
+            }
+            if (_open.ContainsKey("bank"))
+            {
+                ResolveIfOpen("bank", snapshot.Character, snapshot.TakenAt, title, body, fields, events);
+                return;
+            }
         }
 
         if (free <= 0)
         {
-            OpenOrWorsen("bank", "bank.full", 2, "warn", snapshot.Character, snapshot.TakenAt,
-                "Bank is full", fields, events);
+            (string Title, string? Body) fullText = AlertText.BankFull(snapshot.Character, snapshot.Action);
+            OpenWorse(
+                "bank", "bank_full", "bank.full", "warn", snapshot.Character, snapshot.TakenAt,
+                fullText, fields, _ => (fullText, fields), events);
         }
         else if (free <= _settings.BankOpenFree)
         {
-            OpenOrWorsen("bank", "bank.full", 1, "info", snapshot.Character, snapshot.TakenAt,
-                $"Bank nearly full: {free} free", fields, events);
+            (string Title, string? Body) lowText = AlertText.BankOpen(
+                free, bank.Max, snapshot.Character, snapshot.Action);
+            OpenLow("bank", "bank_full", "bank.nearly_full", "info", snapshot.Character, snapshot.TakenAt,
+                lowText, fields, events);
         }
     }
 
-    void UpdateTimedAlert(
-        ref DateTimeOffset? since, TimeSpan after, bool active,
-        string name, string kind, string severity, string character, DateTimeOffset at,
-        string openTitle, string resolvedTitle, Dictionary<string, object?> fields, List<AlertEvent> events)
-    {
-        if (!active)
-        {
-            since = null;
-            ResolveIfOpen(name, character, at, resolvedTitle, fields, events);
-            return;
-        }
-
-        since ??= at;
-        if (at - since.Value >= after) OpenOrWorsen(name, kind, 1, severity, character, at, openTitle, fields, events);
-    }
-
-    void OpenOrWorsen(
-        string name, string kind, int level, string severity, string character, DateTimeOffset at,
-        string title, Dictionary<string, object?> fields, List<AlertEvent> events,
+    void OpenLow(
+        string lowName, string outName, string kind, string severity, string character, DateTimeOffset at,
+        (string Title, string? Body) text, Dictionary<string, object?> fields, List<AlertEvent> events,
         string? itemId = null, int? quantity = null, string? itemName = null)
     {
-        if (_open.TryGetValue(name, out OpenAlert? existing) && level <= existing.Level) return;
+        if (_open.ContainsKey(lowName) || _open.ContainsKey(outName)) return;
 
-        _open[name] = new OpenAlert(level, severity, kind, itemId, quantity, itemName);
-        events.Add(NewEvent(name, kind, severity, "open", DedupeKey(character, name), title, fields, at));
+        _open[lowName] = new OpenAlert(severity, kind, itemId, quantity, itemName);
+        events.Add(NewEvent(
+            lowName, kind, severity, "open", DedupeKey(character, lowName),
+            text.Title, text.Body, fields, at));
+    }
+
+    void OpenWorse(
+        string lowName, string outName, string kind, string severity, string character, DateTimeOffset at,
+        (string Title, string? Body) outText, Dictionary<string, object?> outFields,
+        Func<OpenAlert, ((string Title, string? Body) Text, Dictionary<string, object?> Fields)> resolveLow,
+        List<AlertEvent> events,
+        string? itemId = null, int? quantity = null, string? itemName = null)
+    {
+        if (_open.ContainsKey(outName)) return;
+
+        if (_open.Remove(lowName, out OpenAlert? low))
+        {
+            ((string Title, string? Body) lowText, Dictionary<string, object?> lowFields) = resolveLow(low);
+            events.Add(NewEvent(
+                lowName, low.Kind, low.Severity, "resolved", DedupeKey(character, lowName),
+                lowText.Title, lowText.Body, lowFields, at));
+        }
+
+        _open[outName] = new OpenAlert(severity, kind, itemId, quantity, itemName);
+        events.Add(NewEvent(
+            outName, kind, severity, "open", DedupeKey(character, outName),
+            outText.Title, outText.Body, outFields, at));
     }
 
     void ResolveIfOpen(
-        string name, string character, DateTimeOffset at, string title,
+        string name, string character, DateTimeOffset at, string title, string? body,
         Dictionary<string, object?> fields, List<AlertEvent> events)
     {
         if (!_open.Remove(name, out OpenAlert? open)) return;
-        events.Add(NewEvent(name, open.Kind, open.Severity, "resolved", DedupeKey(character, name), title, fields, at));
+        events.Add(NewEvent(
+            name, open.Kind, open.Severity, "resolved", DedupeKey(character, name),
+            title, body, fields, at));
     }
-
-    AlertEvent ResolveEvent(
-        string name, OpenAlert open, string character, DateTimeOffset at, Dictionary<string, object?> fields, string? title = null) =>
-        NewEvent(name, open.Kind, open.Severity, "resolved", DedupeKey(character, name), title ?? ResolvedTitle(name), fields, at);
 
     AlertEvent NewEvent(
         string name, string kind, string severity, string? state, string? dedupeKey,
-        string title, Dictionary<string, object?> fields, DateTimeOffset occurredAt) =>
-        new(1, $"{session}:{name}:{++_nextId}", Service, kind, severity, state, dedupeKey, title, fields, occurredAt);
+        string title, string? body, Dictionary<string, object?> fields, DateTimeOffset occurredAt) =>
+        new(1, $"{session}:{name}:{++_nextId}", Service, kind, severity, state, dedupeKey, title, fields, occurredAt, body);
 
     static string DedupeKey(string character, string name) => $"{Service}:{character}:{name}";
-
-    static string ResolvedTitle(string name) => name switch
-    {
-        "food" => "Food is no longer low",
-        "ammo" => "Ammo is no longer low",
-        "runes" => "Runes are no longer low",
-        "idle" => "Action started",
-        "farming" => "No farming plots ready",
-        "wine" => "Farming automation items are no longer low",
-        "ranching" => "Ranching no longer needs attention",
-        "bank" => "Bank has free space",
-        _ => "Resolved",
-    };
 
     static Dictionary<string, object?> SupplyFields(string character, string? itemId, int? quantity, DateTimeOffset? runsOutAt) =>
         new()
@@ -565,14 +798,23 @@ public sealed class Alerts(string session, AlertSettings? settings = null)
             ["runs_out_at"] = runsOutAt,
         };
 
+    static Dictionary<string, object?> BankFields(string character, int used, int max, int free) =>
+        new()
+        {
+            ["character"] = character,
+            ["used"] = used,
+            ["max"] = max,
+            ["free"] = free,
+        };
+
     static Dictionary<string, object?> EmptyFields(string name, string character) => name switch
     {
-        "food" or "ammo" or "wine" => SupplyFields(character, null, null, null),
-        "runes" => RuneFields(character, null, null, null, null),
+        "food" or "food_out" or "ammo" or "ammo_out" or "wine" or "wine_out" => SupplyFields(character, null, null, null),
+        "runes" or "runes_out" => RuneFields(character, null, null, null, null),
         "supply" => ActivitySupplyFields(character, null, null, null, null),
         "farming" => new() { ["character"] = character, ["ready"] = null },
         "ranching" => new() { ["character"] = character, ["animals"] = null },
-        "bank" => new() { ["character"] = character, ["used"] = null, ["max"] = null, ["free"] = null },
+        "bank" or "bank_full" => new() { ["character"] = character, ["used"] = null, ["max"] = null, ["free"] = null },
         _ => new() { ["character"] = character },
     };
 }

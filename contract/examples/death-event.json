@@ -3,13 +3,14 @@
   "sent_at": "2026-12-29T08:10:00+13:00",
   "data": {
     "v": 1,
-    "id": "a1b2:death:4",
+    "id": "a1b2:death:5",
     "service": "melvor-idle-2",
     "kind": "combat.death",
     "severity": "error",
     "state": null,
     "dedupe_key": null,
-    "title": "Died, lost 1 MelvorBase:ExampleHelmet",
+    "title": "💀 You died to Example Enemy",
+    "body": "Lost: 1 Example Helmet.\n\nExampleCharacter",
     "fields": {
       "character": "ExampleCharacter",
       "item_id": "MelvorBase:ExampleHelmet",

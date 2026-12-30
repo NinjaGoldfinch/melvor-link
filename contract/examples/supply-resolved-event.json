@@ -3,13 +3,14 @@
   "sent_at": "2026-12-29T08:32:00+13:00",
   "data": {
     "v": 1,
-    "id": "a1b2:supply:6",
+    "id": "a1b2:supply:7",
     "service": "melvor-idle-2",
     "kind": "activity.supply_low",
     "severity": "warn",
     "state": "resolved",
     "dedupe_key": "melvor-idle-2:ExampleCharacter:supply",
-    "title": "Example Trap is no longer low",
+    "title": "✅ Example Trap restocked",
+    "body": "500 left, enough for about 10 hours.\n\nExampleCharacter · Hunting: Example Prey",
     "fields": {
       "character": "ExampleCharacter",
       "item_id": "MelvorBase:ExampleTrap",

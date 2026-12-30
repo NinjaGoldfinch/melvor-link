@@ -9,7 +9,8 @@
     "severity": "warn",
     "state": "open",
     "dedupe_key": "melvor-idle-2:ExampleCharacter:food",
-    "title": "Low food: 18 left",
+    "title": "🍖 Example Food running low",
+    "body": "18 left, gone in about 25 minutes (6:55 am).\n\nExampleCharacter · Fighting: Example Enemy",
     "fields": {
       "character": "ExampleCharacter",
       "item_id": "MelvorBase:ExampleFood",

@@ -1,0 +1,22 @@
+{
+  "v": 1, "type": "event", "id": "m-1050", "session": "a1b2",
+  "sent_at": "2026-12-29T06:55:00+13:00",
+  "data": {
+    "v": 1,
+    "id": "a1b2:food_out:3",
+    "service": "melvor-idle-2",
+    "kind": "combat.food_out",
+    "severity": "error",
+    "state": "open",
+    "dedupe_key": "melvor-idle-2:ExampleCharacter:food_out",
+    "title": "🛑 No food left",
+    "body": "Health 310 of 420.\n\nExampleCharacter · Fighting: Example Enemy",
+    "fields": {
+      "character": "ExampleCharacter",
+      "item_id": "MelvorBase:ExampleFood",
+      "quantity": 0,
+      "runs_out_at": "2026-12-29T06:55:00+13:00"
+    },
+    "occurred_at": "2026-12-29T06:55:00+13:00"
+  }
+}

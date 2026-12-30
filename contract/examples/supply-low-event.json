@@ -3,13 +3,14 @@
   "sent_at": "2026-12-29T08:30:00+13:00",
   "data": {
     "v": 1,
-    "id": "a1b2:supply:5",
+    "id": "a1b2:supply:6",
     "service": "melvor-idle-2",
     "kind": "activity.supply_low",
     "severity": "warn",
     "state": "open",
     "dedupe_key": "melvor-idle-2:ExampleCharacter:supply",
-    "title": "Low Example Trap: 20 left",
+    "title": "🪤 Example Trap running low",
+    "body": "20 left, gone in about 25 minutes (8:55 am).\n\nExampleCharacter · Hunting: Example Prey",
     "fields": {
       "character": "ExampleCharacter",
       "item_id": "MelvorBase:ExampleTrap",

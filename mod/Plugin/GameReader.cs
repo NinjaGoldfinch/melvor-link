@@ -126,9 +126,12 @@ internal sealed class GameReader
     static SpellInfo? Spell(CombatEntity combat)
     {
         if (!combat.MagicSpells.CanUseSpells || combat.MagicSpells.SelectedSpell is not { } spell) return null;
+        string? name = null;
+        try { name = spell.Data.DisplayName.Text; }
+        catch { }
         return new SpellInfo(spell.Data.Id, spell.RuneStats.RuneCosts.Values.Select(cost => new RuneSupply(
             cost.Value.Item.Id, cost.Value.Quantity, combat.MagicSpells.Inventory.GetQuantity(cost.Value.Item),
-            Name: cost.Value.Item.DisplayName.GetPluralText(1))).ToList());
+            Name: cost.Value.Item.DisplayName.GetPluralText(1))).ToList(), name);
     }
 
     static Supply? Ammo(Game game, CombatEntity combat)

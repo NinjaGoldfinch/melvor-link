@@ -33,7 +33,8 @@ public sealed record UsedSupply(string Id, string Name, string Kind, long Quanti
 /// </summary>
 public sealed record Supply(string Id, int Quantity, DateTimeOffset? RunsOutAt = null, string? Name = null);
 public sealed record RuneSupply(string Id, int PerCast, int Quantity, DateTimeOffset? RunsOutAt = null, string? Name = null);
-public sealed record SpellInfo(string Id, IReadOnlyList<RuneSupply> Runes);
+/// <summary>Name is translated and only for showing.</summary>
+public sealed record SpellInfo(string Id, IReadOnlyList<RuneSupply> Runes, string? Name = null);
 
 /// <summary>
 /// Ammo is null when the weapon needs none, and has a quantity of 0 when it needs some and none is equipped.

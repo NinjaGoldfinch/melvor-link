@@ -53,7 +53,8 @@
         "runes": [
           { "id": "MelvorBase:ExampleAirRune", "per_cast": 4, "quantity": 2000, "runs_out_at": "2026-12-29T06:50:01+13:00", "name": "Example Air Rune" },
           { "id": "MelvorBase:ExampleMindRune", "per_cast": 1, "quantity": 1500, "runs_out_at": "2026-12-29T07:30:01+13:00", "name": "Example Mind Rune" }
-        ]
+        ],
+        "name": "Example Spell"
       }
     },
     "farming": {

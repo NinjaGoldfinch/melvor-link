@@ -17,6 +17,7 @@ Statuses are as in docs/DESIGN.md. The numbers in task 1 are **Proposed**: they 
 - [x] The mods' reconnects are spread over 4 to 8 seconds, and the log says when the bridge restarts
 - [x] The mod has a release zip of its own, from `mod-v*` tags, with its own changelog and an announcement in Discord
 - [x] The bridge passes an alert's `body` on to `ninja-notify`, words its own alerts, and `/status` has the next level first and lines for actions or kills and gold an hour
+- [x] Every alert has clear wording in `body`, and `food_out`, `ammo_out`, `runes_out`, `wine_out` and `bank_full` open with their own `dedupe_key`
 
 ## 1. Mod: alerts
 
@@ -26,7 +27,7 @@ The mod decides when something needs the owner, and writes each alert to its log
 
 - [x] `mod/Core` has one class that takes each snapshot, after its times are filled in, and returns the alerts that changed. It also takes a death, which comes from an event and not from a snapshot.
 - [x] An alert is a `ninja-contract` v1 event, as in `contract/examples`. The plugin logs it as one line, `alert ` and its JSON. Core does not know where alerts go.
-- [x] Each alert says once that it opened and once that it resolved. When it gets worse it is sent once more, open, with the same `dedupe_key` and the higher severity.
+- [x] Each alert says once that it opened and once that it resolved. When it gets worse, the low alert resolves and a separate worse alert opens with its own `dedupe_key` and higher severity.
 - [x] `dedupe_key` is `melvor-idle-2:<character>:<name>`, with the name from the table. No alert is `critical` and none sets `needs_action`: those are for servers.
 - [x] Every number below is in one settings record with these defaults. A settings file comes in task 2.
 - [x] `LowSupply` goes when nothing uses it.
@@ -35,15 +36,20 @@ The mod decides when something needs the owner, and writes each alert to its log
 
 | Name | Opens | Resolves | Severity |
 |---|---|---|---|
-| `food` | In combat: `runs_out_at` is within 30 minutes, or 10 or fewer are left. None left or none selected is worse | More than 45 minutes and more than 15 left, or the fight ends | `warn`, then `error` |
-| `ammo` | In combat with a weapon that needs it: the same. A quantity of 0 is none left | The same | `warn`, then `error` |
-| `runes` | In combat with a spell: the rune that runs out first is within 30 minutes. Too few for one cast is worse | More than 45 minutes, or the fight or the spell ends | `warn`, then `error` |
+| `food` | In combat: `runs_out_at` is within 30 minutes, or 10 or fewer are left | More than 45 minutes and more than 15 left, or the fight ends | `warn` |
+| `food_out` | In combat: none left or none selected | More than 45 minutes and more than 15 left, or the fight ends | `error` |
+| `ammo` | In combat with a weapon that needs it: `runs_out_at` is within 30 minutes, or 10 or fewer are left | More than 45 minutes and more than 15 left, no ammo needed, or the fight ends | `warn` |
+| `ammo_out` | In combat with a weapon that needs it: 0 left | More than 45 minutes and more than 15 left, no ammo needed, or the fight ends | `error` |
+| `runes` | In combat with a spell: the rune that runs out first is within 30 minutes | More than 45 minutes, or the fight or the spell ends | `warn` |
+| `runes_out` | In combat with a spell: too few of a rune for one cast | More than 45 minutes and every rune castable, or the fight or the spell ends | `error` |
 | `supply` | An armed item in `action.supplies` (over 45 minutes for 5 minutes) is within 30 minutes | More than 45 minutes, no longer listed, or the action stops or changes `skill_id` or `target` | `warn` |
 | `idle` | No action for 10 seconds, after one was seen active | An action starts | `warn` |
 | `farming` | A plot has been ready for 60 seconds | None is ready | `info` |
-| `wine` | An automation's item runs out within 12 hours. None left is worse | More than 18 hours, or nothing uses it | `info`, then `warn` |
+| `wine` | An automation's item runs out within 12 hours | More than 18 hours, or nothing uses it | `info` |
+| `wine_out` | An automation's item has none left or has `runs_out_at` at or before now / null while empty plots remain | More than 18 hours, or nothing uses it | `warn` |
 | `ranching` | Attention has been needed for 5 minutes without a break | It is not needed | `info` |
-| `bank` | 5 or fewer free slots. None free is worse | More than 8 free slots | `info`, then `warn` |
+| `bank` | 5 or fewer free slots (above 0) | More than 8 free slots | `info` |
+| `bank_full` | 0 free slots | More than 8 free slots | `warn` |
 
 - **Death** is one event with no `dedupe_key`, of severity `error`, that says what was lost.
 
