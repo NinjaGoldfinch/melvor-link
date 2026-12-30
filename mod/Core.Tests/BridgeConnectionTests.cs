@@ -147,7 +147,7 @@ public class BridgeConnectionTests
         await bridge.Socket();
         bridge.Time.Advance(TenSeconds);
         await bridge.Paused();
-        Assert.Equal("Could not connect to the bridge (timed out). Next attempt in 2 seconds.", bridge.Lines[^1]);
+        Assert.Equal("Could not connect to the bridge (timed out). Next attempt in 8 seconds.", bridge.Lines[^1]);
 
         FakeSocket socket = await bridge.Socket();
         socket.Connected.SetResult(true);
@@ -157,7 +157,7 @@ public class BridgeConnectionTests
         await bridge.Time.Started(TimeSpan.FromSeconds(1));
         bridge.Time.Advance(TimeSpan.FromSeconds(1));
         await bridge.Paused();
-        Assert.Equal("Lost the connection to the bridge (timed out). Next attempt in 4 seconds.", bridge.Lines[^1]);
+        Assert.Equal("Lost the connection to the bridge (timed out). Next attempt in 16 seconds.", bridge.Lines[^1]);
         Assert.True(socket.Disposed);
     }
 
@@ -170,12 +170,12 @@ public class BridgeConnectionTests
         await bridge.Paused();
 
         await bridge.Connected();
-        Assert.Contains("Lost the connection to the bridge (the bridge went silent). Next attempt in 2 seconds.", bridge.Lines);
+        Assert.Contains("Lost the connection to the bridge (the bridge went silent). Next attempt in 8 seconds.", bridge.Lines);
     }
 
     [Theory(Timeout = Guard)]
-    [InlineData(0.0, new double[] { 2, 2, 4, 8, 16, 30, 30 })]
-    [InlineData(1.0, new double[] { 2, 4, 8, 16, 32, 60, 60 })]
+    [InlineData(0.0, new double[] { 4, 8, 16, 30, 30 })]
+    [InlineData(1.0, new double[] { 8, 16, 32, 60, 60 })]
     public async Task ThePausesGrowToSixtySeconds(double random, double[] pauses)
     {
         var bridge = new Harness { Random = random };
@@ -193,7 +193,7 @@ public class BridgeConnectionTests
     {
         var bridge = new Harness();
         bridge.Start();
-        foreach ((double seconds, double pause) in new[] { (0.0, 2.0), (59.0, 4.0), (60.0, 2.0), (0.0, 4.0) })
+        foreach ((double seconds, double pause) in new[] { (0.0, 8.0), (59.0, 16.0), (60.0, 8.0), (0.0, 16.0) })
         {
             FakeSocket socket = await bridge.Connected();
             await bridge.Advance(TimeSpan.FromSeconds(seconds));
@@ -219,6 +219,80 @@ public class BridgeConnectionTests
         Assert.Equal(60, await bridge.Paused());
         Assert.Equal("The bridge refused the token. Next attempt in 60 seconds.", bridge.Lines[^1]);
         await bridge.Socket();
+    }
+
+    [Theory(Timeout = Guard)]
+    [InlineData(0.0, 4)]
+    [InlineData(0.5, 6)]
+    [InlineData(1.0, 8)]
+    public async Task ARestartingBridgeIsSaidAndGetsWhatWaitsAfterTheUsualPause(double random, double pause)
+    {
+        var bridge = new Harness { Random = random };
+        bridge.Start();
+        FakeSocket socket = await bridge.Connected();
+        bridge.Connection.AlertRaised(Alert("food", "food"));
+        bridge.Connection.AlertRaised(Alert("bank", "bank"));
+        Assert.Equal("food", DataId(await socket.Sent()));
+        Assert.Equal("bank", DataId(await socket.Sent()));
+        await bridge.Advance(OneMinute);
+        await socket.Close(1001);
+
+        Assert.Equal(pause, await bridge.Paused(() =>
+        {
+            bridge.Connection.AlertRaised(Alert("idle", "idle"));
+            bridge.Connection.AlertRaised(Alert("bank-over", "bank", "resolved"));
+            bridge.Connection.SnapshotTaken(At("after"));
+        }));
+        Assert.Equal(
+            ["Connected to the bridge.", $"The bridge is restarting. Next attempt in {pause} seconds."],
+            bridge.Lines);
+
+        FakeSocket second = await bridge.Socket();
+        second.Connected.SetResult(true);
+        Assert.Equal("hello", Type(await second.Sent()));
+        Assert.Equal("after", Character(await second.Sent()));
+        Assert.Equal("food", DataId(await second.Sent()));
+        Assert.Equal("idle", DataId(await second.Sent()));
+        Assert.Equal("bank-over", DataId(await second.Sent()));
+        Assert.Equal("Connected to the bridge.", bridge.Lines[^1]);
+    }
+
+    [Fact(Timeout = Guard)]
+    public async Task RestartsKeepTheUsualPausesAndTheLimitOnLines()
+    {
+        var bridge = new Harness();
+        bridge.Start();
+        foreach (double pause in new double[] { 8, 16, 32 })
+        {
+            await (await bridge.Connected()).Close(1001);
+            Assert.Equal(pause, await bridge.Paused());
+        }
+        Assert.Equal(
+            ["Connected to the bridge.", "The bridge is restarting. Next attempt in 8 seconds."],
+            bridge.Lines);
+
+        FakeSocket socket = await bridge.Connected();
+        await bridge.Advance(OneMinute);
+        await socket.Close(1001);
+        Assert.Equal(8, await bridge.Paused());
+        Assert.Equal(4, bridge.Lines.Count);
+        Assert.Equal("Connected to the bridge.", bridge.Lines[2]);
+        Assert.Equal("The bridge is restarting. Next attempt in 8 seconds.", bridge.Lines[3]);
+    }
+
+    [Theory(Timeout = Guard)]
+    [InlineData(1000, 8, "Lost the connection to the bridge (the bridge closed it). Next attempt in 8 seconds.")]
+    [InlineData(1008, 60, "The bridge refused the token. Next attempt in 60 seconds.")]
+    [InlineData(1013, 8, "Lost the connection to the bridge (the bridge closed it). Next attempt in 8 seconds.")]
+    [InlineData(null, 8, "Lost the connection to the bridge (the bridge closed it). Next attempt in 8 seconds.")]
+    public async Task OtherClosesKeepTheirLineAndPause(int? status, double pause, string line)
+    {
+        var bridge = new Harness();
+        bridge.Start();
+        await (await bridge.Connected()).Close(status);
+
+        Assert.Equal(pause, await bridge.Paused());
+        Assert.Equal(line, bridge.Lines[^1]);
     }
 
     [Fact(Timeout = Guard)]

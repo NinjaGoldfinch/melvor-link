@@ -13,6 +13,7 @@ public sealed class BridgeConnection(
     Func<TimeSpan, Task> pause, Func<double> random, LogLines log) : ISink
 {
     public const int MaxMessage = 64 * 1024;
+    const int GoingAway = 1001;
     const int PolicyViolation = 1008;
 
     static readonly TimeSpan Limit = TimeSpan.FromSeconds(10);
@@ -27,7 +28,9 @@ public sealed class BridgeConnection(
     bool _saidConnected;
 
     /// <summary>How an attempt ended. Connected is zero when it never connected.</summary>
-    sealed record Ending(string Reason, bool Refused = false, bool WasConnected = false, TimeSpan Connected = default);
+    sealed record Ending(
+        string Reason, bool Refused = false, bool Restarting = false, bool WasConnected = false,
+        TimeSpan Connected = default);
 
     /// <summary>
     /// Called on the connection's task when it has found nothing to send, before it waits. A test hands
@@ -177,7 +180,10 @@ public sealed class BridgeConnection(
                 // A binary message is only counted: its bytes are written over.
                 Received got = await socket.ReceiveAsync(buffer.AsMemory(binary ? 0 : length));
                 if (got.Kind == ReceivedKind.Close)
-                    return new Ending("the bridge closed it", Refused: got.CloseStatus == PolicyViolation);
+                    return new Ending(
+                        "the bridge closed it",
+                        Refused: got.CloseStatus == PolicyViolation,
+                        Restarting: got.CloseStatus == GoingAway);
                 binary = got.Kind == ReceivedKind.Binary;
                 length += got.Count;
                 if (length > MaxMessage) return new Ending("a message over 64 KB");
@@ -237,6 +243,7 @@ public sealed class BridgeConnection(
         (string key, string line) = ending switch
         {
             { Refused: true } => ("refused", $"The bridge refused the token. {next}"),
+            { Restarting: true } => ("restarting", $"The bridge is restarting. {next}"),
             { WasConnected: true } =>
                 ("lost " + ending.Reason, $"Lost the connection to the bridge ({ending.Reason}). {next}"),
             _ => ("failed " + ending.Reason, $"Could not connect to the bridge ({ending.Reason}). {next}"),
