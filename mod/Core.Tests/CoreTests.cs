@@ -122,12 +122,28 @@ public class CoreTests
         IReadOnlyList<AlertEvent> supplyResolved = alerts.Update(Hunt(At(8, 32), 500, At(18, 57)));
         Assert.Single(supplyResolved);
 
+        // 08:33:00: Example Feed drops within 12h -> opens feed:8.
+        Assert.Empty(alerts.Update(Hunt(At(8, 32, 20), 500, At(18, 57))));
+        Assert.Empty(alerts.Update(Hunt(At(8, 32, 40), 500, At(18, 57))));
+        IReadOnlyList<AlertEvent> feedOpened = alerts.Update(Hunt(At(8, 33), 500, At(18, 57)) with
+        {
+            Ranching = new RanchingInfo(
+                6, false, At(8, 42),
+                new RanchingNeeds(0, 0, null, 0, 0, 0),
+                [new FeedSupply("MelvorBase:ExampleFeed", "Example Feed", 2640, 240, At(19, 33))])
+            {
+                FeedingInterval = TimeSpan.FromHours(1),
+            },
+        });
+        Assert.Single(feedOpened);
+
         AssertMatchesExample("food-low-event.json", opened[0]);
         AssertMatchesExample("food-out-event.json", worsened[1]);
         AssertMatchesExample("food-resolved-event.json", resolved[0]);
         AssertMatchesExample("death-event.json", died[0]);
         AssertMatchesExample("supply-low-event.json", supplyOpened[0]);
         AssertMatchesExample("supply-resolved-event.json", supplyResolved[0]);
+        AssertMatchesExample("feed-low-event.json", feedOpened[0]);
     }
 
     static void AssertMatchesExample(string filename, AlertEvent actual)

@@ -9,6 +9,8 @@ using GamesByMalcs.Melvor2.Entities.Bank;
 using GamesByMalcs.Melvor2.Entities.Combat;
 using GamesByMalcs.Melvor2.Entities.Farming;
 using GamesByMalcs.Melvor2.Entities.Ranching;
+using GamesByMalcs.Melvor2.EventLog;
+using GamesByMalcs.Melvor2.Settings;
 using MelvorLink.Core;
 
 namespace MelvorLink;
@@ -18,12 +20,19 @@ internal sealed class GameReader
 {
     readonly AutomationItems _automation = new();
     readonly Dictionary<string, Item> _seenAutomation = new(StringComparer.Ordinal);
+    readonly LostItems _lost = new();
 
     public Snapshot Read(Game game)
     {
         DateTimeOffset now = DateTimeOffset.Now;
         CombatInfo? combat = Combat(game);
-        return new Snapshot(now, "running", game.CharacterName, Action(game, now, combat), combat, Farming(game, now), Ranching(game, now), Bank(game));
+        ActionInfo? action = Action(game, now, combat);
+        IReadOnlyList<LogEntry>? entries = ReadLog(game, now);
+        bool? stopsWhenFull = ReadStopsWhenFull();
+        return new Snapshot(
+            now, "running", game.CharacterName, action, combat,
+            Farming(game, now), Ranching(game, now), Bank(game, entries, now),
+            StopReasons.Stopped(action, entries, stopsWhenFull));
     }
 
     public static T? Entity<T>(Game game, string id) where T : GameEntity =>
@@ -188,11 +197,119 @@ internal sealed class GameReader
     {
         if (Entity<RanchingEntity>(game, "MelvorBase:Ranching") is not { } ranching) return null;
         int animals = ranching.Passive.ActiveLand.Values.Sum(land => land.ActiveEnclosure?.ActiveAnimals.Count ?? 0);
-        return new RanchingInfo(animals, ranching.Passive.RequiresAttention, animals == 0 ? null : Due(ranching.Passive.FoodConsumptionTimer, now));
+        DateTimeOffset? nextFeedingAt = animals == 0 ? null : Due(ranching.Passive.FoodConsumptionTimer, now);
+
+        RanchingNeeds? needs = null;
+        try
+        {
+            var enclosureReadings = new List<EnclosureReading>();
+            foreach (var land in ranching.Passive.ActiveLand.Values)
+            {
+                if (land.ActiveEnclosure is not { } enc) continue;
+                enclosureReadings.Add(new EnclosureReading(
+                    enc.ActiveAnimals.Count,
+                    enc.Maintenance,
+                    enc.AvgHunger,
+                    enc.AvgHappiness,
+                    enc.AvgSatisfaction,
+                    enc.AnimalsWantingPets));
+            }
+            needs = RanchReadings.Needs(enclosureReadings);
+        }
+        catch
+        {
+        }
+
+        IReadOnlyList<FeedSupply>? feed = null;
+        TimeSpan? interval = null;
+        if (animals == 0)
+        {
+            feed = [];
+        }
+        else
+        {
+            try
+            {
+                if (ranching.Passive.Stats is { } stats)
+                {
+                    interval = RanchReadings.IntervalFromMs(stats.FoodConsumptionInterval.Value);
+                    double chance = stats.FoodPreservationChance.Total.Value;
+                    var feedReadings = new List<FeedReading>();
+                    foreach (var land in ranching.Passive.ActiveLand.Values)
+                    {
+                        if (land.ActiveEnclosure is not { } enc) continue;
+                        foreach (var animal in enc.ActiveAnimals)
+                        {
+                            foreach (var eat in animal.Recipe.Eats)
+                            {
+                                string name = "";
+                                try { name = eat.Item.DisplayName.GetPluralText(1); }
+                                catch { }
+                                feedReadings.Add(new FeedReading(
+                                    eat.Item.Id,
+                                    name,
+                                    ranching.Passive.Inventory.GetQuantity(eat.Item),
+                                    eat.Quantity,
+                                    chance));
+                            }
+                        }
+                    }
+                    feed = RanchReadings.Feed(feedReadings, nextFeedingAt, interval);
+                }
+            }
+            catch
+            {
+                feed = null;
+                interval = null;
+            }
+        }
+
+        return new RanchingInfo(animals, ranching.Passive.RequiresAttention, nextFeedingAt, needs, feed)
+        {
+            FeedingInterval = interval,
+        };
     }
 
-    static BankInfo? Bank(Game game) =>
-        Entity<BankEntity>(game, "MelvorBase:Bank") is { } bank ? new BankInfo(bank.Inventory.StackCount, bank.Inventory.MaxStacks) : null;
+    BankInfo? Bank(Game game, IReadOnlyList<LogEntry>? entries, DateTimeOffset now) =>
+        Entity<BankEntity>(game, "MelvorBase:Bank") is { } bank
+            ? _lost.Update(bank.Inventory.StackCount, bank.Inventory.MaxStacks, entries, now)
+            : null;
+
+    static IReadOnlyList<LogEntry>? ReadLog(Game game, DateTimeOffset now)
+    {
+        try
+        {
+            var entries = new List<LogEntry>();
+            foreach (IEventLogEntry entry in game.EventLog.Entries)
+            {
+                if (entry is ActionStoppedWithReasonEventLogEntry)
+                {
+                    entries.Add(new LogEntry(LogEntryKind.Reason, ToSnapshotOffset(entry.EventTime, now)));
+                }
+                else if (entry is BankFullItemEventLogEntry bankFull && bankFull.CombineKey is Item item)
+                {
+                    string? itemName = null;
+                    try { itemName = item.DisplayName.GetPluralText(1); }
+                    catch { }
+                    entries.Add(new LogEntry(LogEntryKind.BankLost, ToSnapshotOffset(entry.EventTime, now), item.Id, itemName));
+                }
+            }
+            return entries;
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    static bool? ReadStopsWhenFull()
+    {
+        try { return LocalSettingsManager.Settings.Game.StopActionOnBankFull; }
+        catch { return null; }
+    }
+
+    static DateTimeOffset ToSnapshotOffset(DateTime utcTime, DateTimeOffset now) =>
+        new DateTimeOffset(DateTime.SpecifyKind(utcTime, DateTimeKind.Utc)).ToOffset(now.Offset);
 
     // Farming plots and ranching use different timer classes with the same members.
     static DateTimeOffset? Due(QueuedTimer? timer, DateTimeOffset now) =>

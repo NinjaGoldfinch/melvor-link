@@ -15,8 +15,9 @@ public class AlertsTests
         CombatInfo? combat = null,
         FarmingInfo? farming = null,
         RanchingInfo? ranching = null,
-        BankInfo? bank = null) =>
-        new(at, "running", character, action ?? new ActionInfo("MelvorBase:Woodcutting", "Oak"), combat, farming, ranching, bank);
+        BankInfo? bank = null,
+        StoppedInfo? stopped = null) =>
+        new(at, "running", character, action ?? new ActionInfo("MelvorBase:Woodcutting", "Oak"), combat, farming, ranching, bank, stopped);
 
     static Alerts SettledAlerts(DateTimeOffset? start = null, AlertSettings? settings = null, string character = "Hero")
     {
@@ -1750,5 +1751,378 @@ public class AlertsTests
         AlertEvent otherChar = Assert.Single(alerts.Died(new Death(afterGap.AddSeconds(6), "Bob")));
         Assert.Equal("💀 You died in a fight", otherChar.Title);
         Assert.Equal("Lost: nothing.\n\nBob", otherChar.Body);
+    }
+
+    [Fact]
+    public void StopReasonSetsIdleTitleAndSupplyRunOutAndIsFixedWhenIdleStarts()
+    {
+        // 1. Named supply runs out -> supply resolves with "has run out", idle names the supply.
+        {
+            Alerts alerts = SettledAlerts(Noon, character: "Sam");
+            DateTimeOffset t = Noon.AddSeconds(35);
+            ActionInfo Craft(DateTimeOffset at, DateTimeOffset runsOut) =>
+                new("MelvorBase:Crafting", "Leather Body",
+                    [new SkillInfo("MelvorBase:Crafting", "Crafting", 50, 0, 100, null, null)],
+                    [new UsedSupply("MelvorBase:Leather", "Leather", "item", 2, runsOut)]);
+
+            Assert.Empty(alerts.Update(Snap(t, "Sam", Craft(t, t.AddHours(1)))));
+            StepWithoutAlert(alerts, ref t, TimeSpan.FromMinutes(5), at => Snap(at, "Sam", Craft(at, at.AddHours(1))));
+            t = t.AddSeconds(5);
+            AlertEvent supplyLow = Assert.Single(alerts.Update(Snap(t, "Sam", Craft(t, t.AddMinutes(10)))));
+            Assert.Equal("activity.supply_low", supplyLow.Kind);
+
+            t = t.AddSeconds(5);
+            Assert.Empty(alerts.Update(Snap(t, "Sam", Craft(t, t.AddSeconds(30)))));
+
+            DateTimeOffset stoppedAt = t.AddSeconds(5);
+            IReadOnlyList<AlertEvent> ended = alerts.Update(
+                Snap(stoppedAt, "Sam", stopped: new StoppedInfo(t.AddSeconds(2), null, true)) with { Action = null });
+            AlertEvent supplyOut = Assert.Single(ended);
+            Assert.Equal("resolved", supplyOut.State);
+            Assert.Equal("🛑 Leather has run out", supplyOut.Title);
+            Assert.Null(supplyOut.Fields["quantity"]);
+            Assert.Null(supplyOut.Fields["runs_out_at"]);
+
+            AlertEvent idle = Assert.Single(alerts.Update(
+                Snap(stoppedAt.AddSeconds(10), "Sam", stopped: new StoppedInfo(t.AddSeconds(2), null, true)) with { Action = null }));
+            Assert.Equal("⏸️ Crafting stopped: out of Leather", idle.Title);
+            Assert.Equal("Leather Body, level 50, for 5 minutes.\n\nSam", idle.Body);
+        }
+
+        // 2. Hunting without named supply -> "out of traps"; Crafting without named supply -> "out of materials";
+        //    supply alert for another item resolves with "The activity has ended".
+        {
+            Alerts alerts = SettledAlerts(Noon, character: "Sam");
+            DateTimeOffset t = Noon.AddSeconds(35);
+            var hunt = new ActionInfo("MelvorBase:Hunting", "Wild Wolf");
+            Assert.Empty(alerts.Update(Snap(t, "Sam", hunt)));
+            t = t.AddSeconds(5);
+            Assert.Empty(alerts.Update(
+                Snap(t, "Sam", stopped: new StoppedInfo(t.AddSeconds(-1), null, true)) with { Action = null }));
+            AlertEvent idleHunt = Assert.Single(alerts.Update(
+                Snap(t.AddSeconds(10), "Sam", stopped: new StoppedInfo(t.AddSeconds(-1), null, true)) with { Action = null }));
+            Assert.Equal("⏸️ Hunting stopped: out of traps", idleHunt.Title);
+
+            // Resume with Crafting and an unrelated supply open, then stop without a named supply within 2 minutes.
+            t = t.AddSeconds(15);
+            ActionInfo Craft(DateTimeOffset at, DateTimeOffset runsOut) =>
+                new("MelvorBase:Crafting", "Leather Body", null,
+                    [new UsedSupply("MelvorBase:Thread", "Thread", "item", 50, runsOut)]);
+            Assert.Single(alerts.Update(Snap(t, "Sam", Craft(t, t.AddHours(1))))); // resolves idle
+            StepWithoutAlert(alerts, ref t, TimeSpan.FromMinutes(5), at => Snap(at, "Sam", Craft(at, at.AddHours(1))));
+            t = t.AddSeconds(5);
+            Assert.Single(alerts.Update(Snap(t, "Sam", Craft(t, t.AddMinutes(10))))); // opens supply for Thread
+            t = t.AddSeconds(5);
+            AlertEvent resolved = Assert.Single(alerts.Update(
+                Snap(t, "Sam", stopped: new StoppedInfo(t.AddSeconds(-1), null, true)) with { Action = null }));
+            Assert.Equal("✅ The activity has ended", resolved.Title);
+
+            AlertEvent idleCraft = Assert.Single(alerts.Update(
+                Snap(t.AddSeconds(10), "Sam", stopped: new StoppedInfo(t.AddSeconds(-1), null, true)) with { Action = null }));
+            Assert.Equal("⏸️ Crafting stopped: out of materials", idleCraft.Title);
+        }
+
+        // 3. Condition 1: Stop reason is computed once when idle starts and kept across longer idle_seconds.
+        {
+            var longIdle = new AlertSettings { Idle = TimeSpan.FromSeconds(60) };
+            Alerts alerts = SettledAlerts(Noon, longIdle, character: "Sam");
+            DateTimeOffset t = Noon.AddSeconds(35);
+            var mining = new ActionInfo("MelvorBase:Mining", "Mithril");
+            Assert.Empty(alerts.Update(Snap(t, "Sam", mining, bank: new BankInfo(90, 100))));
+
+            // Stopped by hand at t+5 (no log entry); at t+35 an automatic harvest loses an item with full bank.
+            DateTimeOffset stopByHand = t.AddSeconds(5);
+            Assert.Empty(alerts.Update(Snap(stopByHand, "Sam", bank: new BankInfo(90, 100),
+                stopped: new StoppedInfo(null, null, true)) with
+            { Action = null }));
+            AlertEvent autoFull = Assert.Single(alerts.Update(Snap(stopByHand.AddSeconds(30), "Sam", bank: new BankInfo(100, 100),
+                stopped: new StoppedInfo(null, stopByHand.AddSeconds(28), true)) with
+            { Action = null }));
+            Assert.Equal("bank.full", autoFull.Kind);
+            AlertEvent handIdle = Assert.Single(alerts.Update(Snap(stopByHand.AddSeconds(60), "Sam", bank: new BankInfo(100, 100),
+                stopped: new StoppedInfo(null, stopByHand.AddSeconds(28), true)) with
+            { Action = null }));
+            Assert.Equal("activity.idle", handIdle.Kind);
+            Assert.Equal("⏸️ Mining stopped", handIdle.Title);
+
+            // Resume, then stop due to full bank at stopFull; bank is emptied before idle_seconds expires -> still "the bank is full".
+            DateTimeOffset resume = stopByHand.AddSeconds(65);
+            Assert.Equal(2, alerts.Update(Snap(resume, "Sam", mining, bank: new BankInfo(90, 100))).Count); // resolves idle + bank_full
+            DateTimeOffset stopFull = resume.AddSeconds(5);
+            AlertEvent fullAtStop = Assert.Single(alerts.Update(Snap(stopFull, "Sam", bank: new BankInfo(100, 100),
+                stopped: new StoppedInfo(null, stopFull.AddSeconds(-1), true)) with
+            { Action = null }));
+            Assert.Equal("bank.full", fullAtStop.Kind);
+            AlertEvent bankEmptied = Assert.Single(alerts.Update(Snap(stopFull.AddSeconds(30), "Sam", bank: new BankInfo(50, 100),
+                stopped: new StoppedInfo(null, stopFull.AddSeconds(-1), true)) with
+            { Action = null }));
+            Assert.Equal("bank.full", bankEmptied.Kind);
+            Assert.Equal("resolved", bankEmptied.State);
+            AlertEvent fullIdle = Assert.Single(alerts.Update(Snap(stopFull.AddSeconds(60), "Sam", bank: new BankInfo(50, 100),
+                stopped: new StoppedInfo(null, stopFull.AddSeconds(-1), true)) with
+            { Action = null }));
+            Assert.Equal("activity.idle", fullIdle.Kind);
+            Assert.Equal("⏸️ Mining stopped: the bank is full", fullIdle.Title);
+        }
+    }
+
+    [Fact]
+    public void RanchingNeedsListsEveryPresentNeedInOrder()
+    {
+        Alerts alerts = SettledAlerts(Noon, character: "Sam");
+        DateTimeOffset t = Noon.AddSeconds(35);
+        var needs = new RanchingNeeds(14, 2, 71, 1, 1, 1);
+        var ranching = new RanchingInfo(10, true, null, needs);
+
+        Assert.Empty(alerts.Update(Snap(t, "Sam", ranching: ranching)));
+        StepWithoutAlert(alerts, ref t, TimeSpan.FromMinutes(4) + TimeSpan.FromSeconds(55),
+            at => Snap(at, "Sam", ranching: ranching));
+        AlertEvent open = Assert.Single(alerts.Update(Snap(t.AddSeconds(5), "Sam", ranching: ranching)));
+        Assert.Equal("🐄 Ranching needs you", open.Title);
+        Assert.Equal(
+            "✋ 14 animals want to be petted\n"
+            + "🔨 2 enclosures need a repair (lowest 71%)\n"
+            + "🌾 Animals are hungry in 1 enclosure\n"
+            + "💔 Animals are unhappy in 1 enclosure\n"
+            + "🧸 Animals are not satisfied in 1 enclosure\n\nSam · Woodcutting: Oak",
+            open.Body);
+
+        AlertEvent resolved = Assert.Single(alerts.Update(Snap(t.AddSeconds(10), "Sam",
+            ranching: new RanchingInfo(10, false, null, new RanchingNeeds(0, 0, null, 0, 0, 0)))));
+        Assert.Equal("✅ Ranching is fine again", resolved.Title);
+    }
+
+    [Fact]
+    public void BankLostOpensOnceForUntoldItemsAndResolvesWithBankFull()
+    {
+        Alerts alerts = SettledAlerts(Noon, character: "Sam");
+        DateTimeOffset t = Noon.AddSeconds(35);
+
+        // With room, lost list never opens bank_lost.
+        Assert.Empty(alerts.Update(Snap(t, "Sam", bank: new BankInfo(90, 100, [new LostItem("MelvorBase:Shrimp", "Raw Shrimp")]))));
+
+        // Bank nearly full opens plain bank alert.
+        AlertEvent nearly = Assert.Single(alerts.Update(Snap(t.AddSeconds(5), "Sam", bank: new BankInfo(96, 100, []))));
+        Assert.Equal("bank.nearly_full", nearly.Kind);
+
+        // Bank full with Raw Lobster already lost -> bank resolves plain; bank_full names Raw Lobster.
+        IReadOnlyList<AlertEvent> toFull = alerts.Update(Snap(t.AddSeconds(10), "Sam",
+            bank: new BankInfo(100, 100, [new LostItem("MelvorBase:Raw_Lobster", "Raw Lobster")])));
+        Assert.Equal(2, toFull.Count);
+        Assert.Equal("🛑 Bank is full", toFull[0].Title);
+        Assert.Equal("Sam · Woodcutting: Oak", toFull[0].Body);
+        Assert.Equal("bank.full", toFull[1].Kind);
+        Assert.Equal("🛑 Bank is full", toFull[1].Title);
+        Assert.Equal("Lost: Raw Lobster.\n\nSam · Woodcutting: Oak", toFull[1].Body);
+
+        // Example Ring lost while bank_full is open -> bank_lost opens once, naming only Example Ring.
+        AlertEvent lostOpened = Assert.Single(alerts.Update(Snap(t.AddSeconds(15), "Sam",
+            bank: new BankInfo(100, 100,
+            [
+                new LostItem("MelvorBase:Ring", "Example Ring"),
+                new LostItem("MelvorBase:Raw_Lobster", "Raw Lobster"),
+            ]))));
+        Assert.Equal("bank.item_lost", lostOpened.Kind);
+        Assert.Equal("warn", lostOpened.Severity);
+        Assert.Equal("open", lostOpened.State);
+        Assert.Equal("melvor-idle-2:Sam:bank_lost", lostOpened.DedupeKey);
+        Assert.Equal("🎒 Items are being lost", lostOpened.Title);
+        Assert.Equal("Lost: Example Ring.\n\nSam · Woodcutting: Oak", lostOpened.Body);
+
+        // Another new loss while bank_lost is open -> no duplicate.
+        Assert.Empty(alerts.Update(Snap(t.AddSeconds(20), "Sam",
+            bank: new BankInfo(100, 100, [new LostItem("MelvorBase:Gem", "Gem")]))));
+
+        // Bank recovers (> 8 free) -> both bank_full and bank_lost resolve in the same update with the same text.
+        IReadOnlyList<AlertEvent> resolved = alerts.Update(Snap(t.AddSeconds(25), "Sam",
+            bank: new BankInfo(91, 100, [])));
+        Assert.Equal(2, resolved.Count);
+        Assert.Equal(["melvor-idle-2:Sam:bank_full", "melvor-idle-2:Sam:bank_lost"], resolved.Select(e => e.DedupeKey));
+        Assert.All(resolved, e =>
+        {
+            Assert.Equal("resolved", e.State);
+            Assert.Equal("✅ Bank has room again", e.Title);
+            Assert.Equal("9 slots left of 100.\n\nSam · Woodcutting: Oak", e.Body);
+        });
+
+        // Clearing < 8 slots while bank_full is open forgets told items so a re-loss opens bank_lost.
+        Assert.Single(alerts.Update(Snap(t.AddSeconds(30), "Sam",
+            bank: new BankInfo(100, 100, [new LostItem("MelvorBase:Raw_Lobster", "Raw Lobster")]))));
+        Assert.Empty(alerts.Update(Snap(t.AddSeconds(35), "Sam", bank: new BankInfo(95, 100, []))));
+        AlertEvent reLost = Assert.Single(alerts.Update(Snap(t.AddSeconds(40), "Sam",
+            bank: new BankInfo(100, 100, [new LostItem("MelvorBase:Raw_Lobster", "Raw Lobster")]))));
+        Assert.Equal("bank.item_lost", reLost.Kind);
+        Assert.Equal("Lost: Raw Lobster.\n\nSam · Woodcutting: Oak", reLost.Body);
+    }
+
+    [Fact]
+    public void FeedOpensResolvesMovesAcrossLimitsAndSwitchesToFeedOut()
+    {
+        // 1. Back and forth across 12h / 18h, plus custom wine hours governing feed.
+        {
+            var custom = new AlertSettings { WineOpenTime = TimeSpan.FromHours(6), WineResolveTime = TimeSpan.FromHours(10) };
+            Alerts alerts = SettledAlerts(Noon, custom, character: "Sam");
+            DateTimeOffset t = Noon.AddSeconds(35);
+
+            RanchingInfo Ranch(params FeedSupply[] feed) =>
+                new(4, false, t.AddHours(1), new RanchingNeeds(0, 0, null, 0, 0, 0), feed)
+                {
+                    FeedingInterval = TimeSpan.FromHours(1),
+                };
+
+            // 7 hours > 6h custom open limit -> nothing opens.
+            Assert.Empty(alerts.Update(Snap(t, "Sam", ranching: Ranch(new FeedSupply("MelvorBase:Hay", "Hay", 800, 100, t.AddHours(7))))));
+            // 6 hours -> opens once.
+            t = t.AddSeconds(5);
+            AlertEvent open = Assert.Single(alerts.Update(Snap(t, "Sam", ranching: Ranch(new FeedSupply("MelvorBase:Hay", "Hay", 700, 100, t.AddHours(6))))));
+            Assert.Equal("ranching.feed_low", open.Kind);
+            Assert.Equal("info", open.Severity);
+            Assert.Equal("melvor-idle-2:Sam:feed", open.DedupeKey);
+
+            // Moves to 9h (between 6h and 10h) and back to 5h -> stays open, no duplicate.
+            t = t.AddSeconds(5);
+            Assert.Empty(alerts.Update(Snap(t, "Sam", ranching: Ranch(new FeedSupply("MelvorBase:Hay", "Hay", 1000, 100, t.AddHours(9))))));
+            t = t.AddSeconds(5);
+            Assert.Empty(alerts.Update(Snap(t, "Sam", ranching: Ranch(new FeedSupply("MelvorBase:Hay", "Hay", 600, 100, t.AddHours(5))))));
+
+            // Unknown time resolves nothing.
+            t = t.AddSeconds(5);
+            Assert.Empty(alerts.Update(Snap(t, "Sam", ranching: Ranch(new FeedSupply("MelvorBase:Hay", "Hay", 2000, 100, null)))));
+
+            // Over 10h -> resolves with restocked.
+            t = t.AddSeconds(5);
+            AlertEvent resolved = Assert.Single(alerts.Update(Snap(t, "Sam", ranching: Ranch(new FeedSupply("MelvorBase:Hay", "Hay", 1200, 100, t.AddHours(11))))));
+            Assert.Equal("resolved", resolved.State);
+            Assert.Equal("✅ Hay restocked", resolved.Title);
+        }
+
+        // 2. Condition 2: Hay open as feed, Barley goes to 0 -> resolving feed uses Barley (never "Hay has run out"),
+        //    then Barley restocked past 18h resolves feed_out and Hay opens as low on next snapshot.
+        {
+            Alerts alerts = SettledAlerts(Noon, character: "Sam");
+            DateTimeOffset t = Noon.AddSeconds(35);
+
+            RanchingInfo Ranch(params FeedSupply[] feed) =>
+                new(4, false, t.AddHours(1), new RanchingNeeds(0, 0, null, 0, 0, 0), feed)
+                {
+                    FeedingInterval = TimeSpan.FromHours(1),
+                };
+
+            var hayLow = new FeedSupply("MelvorBase:Hay", "Hay", 2640, 240, t.AddHours(11));
+            var barleyOk = new FeedSupply("MelvorBase:Barley", "Barley", 2000, 100, t.AddHours(20));
+            AlertEvent hayOpen = Assert.Single(alerts.Update(Snap(t, "Sam", ranching: Ranch(hayLow, barleyOk))));
+            Assert.Equal("🌾 Hay running low", hayOpen.Title);
+
+            t = t.AddSeconds(5);
+            var hayStillLow = new FeedSupply("MelvorBase:Hay", "Hay", 2400, 240, t.AddHours(10));
+            var barleyOut = new FeedSupply("MelvorBase:Barley", "Barley", 0, 100, t.AddHours(1));
+            IReadOnlyList<AlertEvent> switched = alerts.Update(Snap(t, "Sam", ranching: Ranch(hayStillLow, barleyOut)));
+            Assert.Equal(2, switched.Count);
+
+            AlertEvent resolvedFeed = switched[0];
+            Assert.Equal("resolved", resolvedFeed.State);
+            Assert.Equal("melvor-idle-2:Sam:feed", resolvedFeed.DedupeKey);
+            Assert.Equal("🛑 Barley has run out", resolvedFeed.Title);
+            Assert.DoesNotContain("Hay", resolvedFeed.Title);
+            Assert.Equal("MelvorBase:Barley", resolvedFeed.Fields["item_id"]);
+            Assert.Equal(0, resolvedFeed.Fields["quantity"]);
+            Assert.Equal(t.AddHours(1), resolvedFeed.Fields["runs_out_at"]);
+
+            AlertEvent outBarley = switched[1];
+            Assert.Equal("open", outBarley.State);
+            Assert.Equal("ranching.feed_out", outBarley.Kind);
+            Assert.Equal("warn", outBarley.Severity);
+            Assert.Equal("melvor-idle-2:Sam:feed_out", outBarley.DedupeKey);
+            Assert.Equal("🛑 Out of Barley", outBarley.Title);
+
+            // Barley restocked past 18h resolves feed_out and returns without opening Hay yet.
+            t = t.AddSeconds(5);
+            var barleyRestocked = new FeedSupply("MelvorBase:Barley", "Barley", 2000, 100, t.AddHours(20));
+            AlertEvent outResolved = Assert.Single(alerts.Update(Snap(t, "Sam", ranching: Ranch(hayStillLow, barleyRestocked))));
+            Assert.Equal("resolved", outResolved.State);
+            Assert.Equal("melvor-idle-2:Sam:feed_out", outResolved.DedupeKey);
+            Assert.Equal("✅ Barley restocked", outResolved.Title);
+
+            // Next snapshot: Hay opens as low again.
+            t = t.AddSeconds(5);
+            AlertEvent hayAgain = Assert.Single(alerts.Update(Snap(t, "Sam", ranching: Ranch(hayStillLow, barleyRestocked))));
+            Assert.Equal("🌾 Hay running low", hayAgain.Title);
+
+            // PerFeeding drops to 0 -> resolves as no longer used.
+            t = t.AddSeconds(5);
+            AlertEvent hayUnused = Assert.Single(alerts.Update(Snap(t, "Sam",
+                ranching: Ranch(new FeedSupply("MelvorBase:Hay", "Hay", 2400, 0, null), barleyRestocked))));
+            Assert.Equal("resolved", hayUnused.State);
+            Assert.Equal("✅ Hay is no longer used", hayUnused.Title);
+        }
+    }
+
+    [Fact]
+    public void ClosingCharacterResolvesFeedFeedOutAndBankLostWithNullFields()
+    {
+        // Case 1: feed and bank_lost open when Alice closes.
+        {
+            Alerts alerts = SettledAlerts(Noon, character: "Alice");
+            DateTimeOffset t = Noon.AddSeconds(35);
+
+            var ranch = new RanchingInfo(2, false, t.AddHours(1), new RanchingNeeds(0, 0, null, 0, 0, 0),
+                [new FeedSupply("MelvorBase:Hay", "Hay", 1000, 100, t.AddHours(9))])
+            {
+                FeedingInterval = TimeSpan.FromHours(1),
+            };
+            Assert.Equal(2, alerts.Update(Snap(t, "Alice", ranching: ranch, bank: new BankInfo(100, 100, []))).Count);
+            AlertEvent bankLost = Assert.Single(alerts.Update(Snap(t.AddSeconds(5), "Alice",
+                ranching: ranch, bank: new BankInfo(100, 100, [new LostItem("MelvorBase:Ore", "Ore")]))));
+            Assert.Equal("bank.item_lost", bankLost.Kind);
+
+            IReadOnlyList<AlertEvent> closed = alerts.Closed(t.AddSeconds(10));
+            Assert.Equal(3, closed.Count);
+            Assert.Equal(
+                ["melvor-idle-2:Alice:feed", "melvor-idle-2:Alice:bank_full", "melvor-idle-2:Alice:bank_lost"],
+                closed.Select(e => e.DedupeKey));
+            Assert.All(closed, e =>
+            {
+                Assert.Equal("resolved", e.State);
+                Assert.Equal("✅ Character closed", e.Title);
+                Assert.Equal("Alice", e.Body);
+            });
+
+            Assert.Equal(["character", "item_id", "quantity", "runs_out_at"], closed[0].Fields.Keys.OrderBy(k => k));
+            Assert.Equal("Alice", closed[0].Fields["character"]);
+            Assert.Null(closed[0].Fields["item_id"]);
+            Assert.Null(closed[0].Fields["quantity"]);
+            Assert.Null(closed[0].Fields["runs_out_at"]);
+
+            Assert.Equal(["character", "free", "max", "used"], closed[2].Fields.Keys.OrderBy(k => k));
+            Assert.Equal("Alice", closed[2].Fields["character"]);
+            Assert.Null(closed[2].Fields["free"]);
+            Assert.Null(closed[2].Fields["max"]);
+            Assert.Null(closed[2].Fields["used"]);
+        }
+
+        // Case 2: feed_out open when Bob closes.
+        {
+            Alerts alerts = SettledAlerts(Noon, character: "Bob");
+            DateTimeOffset t = Noon.AddSeconds(35);
+
+            var ranch = new RanchingInfo(2, false, t.AddHours(1), new RanchingNeeds(0, 0, null, 0, 0, 0),
+                [new FeedSupply("MelvorBase:Hay", "Hay", 12, 240, t.AddHours(1))])
+            {
+                FeedingInterval = TimeSpan.FromHours(1),
+            };
+            AlertEvent feedOut = Assert.Single(alerts.Update(Snap(t, "Bob", ranching: ranch)));
+            Assert.Equal("ranching.feed_out", feedOut.Kind);
+
+            AlertEvent closed = Assert.Single(alerts.Closed(t.AddSeconds(5)));
+            Assert.Equal("resolved", closed.State);
+            Assert.Equal("✅ Character closed", closed.Title);
+            Assert.Equal("Bob", closed.Body);
+            Assert.Equal("melvor-idle-2:Bob:feed_out", closed.DedupeKey);
+            Assert.Equal(["character", "item_id", "quantity", "runs_out_at"], closed.Fields.Keys.OrderBy(k => k));
+            Assert.Equal("Bob", closed.Fields["character"]);
+            Assert.Null(closed.Fields["item_id"]);
+            Assert.Null(closed.Fields["quantity"]);
+            Assert.Null(closed.Fields["runs_out_at"]);
+        }
     }
 }

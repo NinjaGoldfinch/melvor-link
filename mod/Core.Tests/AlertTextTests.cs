@@ -158,4 +158,77 @@ public class AlertTextTests
         string? singleTooLong = AlertText.Body([new string('x', 590)], "Sam", action);
         Assert.Equal("Sam · Hunting: Wild Wolf", singleTooLong);
     }
+
+    [Fact]
+    public void IdleOpenIncludesKnownReasonWithoutBodyReasonLine()
+    {
+        var crafting = new ActionInfo("MelvorBase:Crafting", "Leather Body",
+            [new SkillInfo("MelvorBase:Crafting", "Crafting", 50, 0, 100, null, null)]);
+        var hunting = new ActionInfo("MelvorBase:Hunting", "Wild Wolf");
+
+        (string t1, string? b1) = AlertText.IdleOpen(
+            crafting, TimeSpan.FromMinutes(185), "Sam", null,
+            new StopReason(StopCauseKind.OutOfSupply, "MelvorBase:Leather", "Leather"));
+        Assert.Equal("⏸️ Crafting stopped: out of Leather", t1);
+        Assert.Equal("Leather Body, level 50, for 3 hours 5 minutes.\n\nSam", b1);
+
+        (string t2, _) = AlertText.IdleOpen(crafting, null, "Sam", null, new StopReason(StopCauseKind.OutOfSupply));
+        Assert.Equal("⏸️ Crafting stopped: out of materials", t2);
+
+        (string t3, _) = AlertText.IdleOpen(hunting, null, "Sam", null, new StopReason(StopCauseKind.OutOfSupply));
+        Assert.Equal("⏸️ Hunting stopped: out of traps", t3);
+
+        (string t4, _) = AlertText.IdleOpen(
+            new ActionInfo("MelvorBase:Mining", "Mithril"), null, "Sam", null,
+            new StopReason(StopCauseKind.BankFull));
+        Assert.Equal("⏸️ Mining stopped: the bank is full", t4);
+    }
+
+    [Fact]
+    public void RanchingBankAndFeedTextHandleSingularsAndRates()
+    {
+        var hunt = new ActionInfo("MelvorBase:Hunting", "Wild Wolf");
+
+        (string rTitle, string? rBody) = AlertText.RanchingOpen("Sam", hunt, new RanchingNeeds(1, 1, 71, 2, 1, 2));
+        Assert.Equal("🐄 Ranching needs you", rTitle);
+        Assert.Equal(
+            "✋ 1 animal wants to be petted\n"
+            + "🔨 1 enclosure needs a repair (lowest 71%)\n"
+            + "🌾 Animals are hungry in 2 enclosures\n"
+            + "💔 Animals are unhappy in 1 enclosure\n"
+            + "🧸 Animals are not satisfied in 2 enclosures\n\nSam · Hunting: Wild Wolf",
+            rBody);
+
+        (string bTitle, string? bBody) = AlertText.BankFull(
+            "Sam", hunt, [new LostItem("MelvorBase:Raw_Lobster", "Raw Lobster"), new LostItem("MelvorBase:Ring", "Example Ring")]);
+        Assert.Equal("🛑 Bank is full", bTitle);
+        Assert.Equal("Lost: Raw Lobster, Example Ring.\n\nSam · Hunting: Wild Wolf", bBody);
+
+        (string lTitle, string? lBody) = AlertText.ItemsLost(
+            [new LostItem("MelvorBase:Raw_Lobster", "Raw Lobster")], "Sam", hunt);
+        Assert.Equal("🎒 Items are being lost", lTitle);
+        Assert.Equal("Lost: Raw Lobster.\n\nSam · Hunting: Wild Wolf", lBody);
+
+        var hay = new FeedSupply("MelvorBase:Hay", "Hay", 2640, 240, Base.AddHours(11));
+        (string fTitle, string? fBody) = AlertText.FeedOpen(hay, TimeSpan.FromHours(1), Base, "Sam", hunt);
+        Assert.Equal("🌾 Hay running low", fTitle);
+        Assert.Equal("2,640 left, 240 an hour, gone in about 11 hours (1:51 pm).\n\nSam · Hunting: Wild Wolf", fBody);
+
+        // Unknown interval omits hourly rate; 30m interval doubles per-feeding rate.
+        Assert.Equal(
+            "2,640 left, gone in about 11 hours (1:51 pm).\n\nSam · Hunting: Wild Wolf",
+            AlertText.FeedOpen(hay, null, Base, "Sam", hunt).Body);
+        Assert.Equal(
+            "2,640 left, 480 an hour, gone in about 11 hours (1:51 pm).\n\nSam · Hunting: Wild Wolf",
+            AlertText.FeedOpen(hay, TimeSpan.FromMinutes(30), Base, "Sam", hunt).Body);
+
+        // FeedOut rounds per-feeding up when some is left and omits detail line at 0.
+        (string foTitle, string? foBody) = AlertText.FeedOut(
+            new FeedSupply("MelvorBase:Hay", "Hay", 12, 239.2, Base), "Sam", hunt);
+        Assert.Equal("🛑 Out of Hay", foTitle);
+        Assert.Equal("12 left, a feeding needs 240.\n\nSam · Hunting: Wild Wolf", foBody);
+        Assert.Equal(
+            "Sam · Hunting: Wild Wolf",
+            AlertText.FeedOut(new FeedSupply("MelvorBase:Hay", "Hay", 0, 240, Base), "Sam", hunt).Body);
+    }
 }

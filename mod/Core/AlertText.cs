@@ -170,10 +170,22 @@ public static class AlertText
     }
 
     public static (string Title, string? Body) IdleOpen(
-        ActionInfo lastAction, TimeSpan? duration, string character, ActionInfo? currentAction)
+        ActionInfo lastAction, TimeSpan? duration, string character, ActionInfo? currentAction,
+        StopReason? reason = null)
     {
         string skill = SkillName(lastAction);
-        string title = Title(skill.Length > 0 ? $"⏸️ {skill} stopped" : "⏸️ Activity stopped");
+        string baseTitle = skill.Length > 0 ? $"⏸️ {skill} stopped" : "⏸️ Activity stopped";
+        string suffix = reason switch
+        {
+            { Kind: StopCauseKind.OutOfSupply } => Name(reason.ItemName, reason.ItemId) is { Length: > 0 } item
+                ? $": out of {item}"
+                : string.Equals(lastAction.SkillId, "MelvorBase:Hunting", StringComparison.Ordinal)
+                    ? ": out of traps"
+                    : ": out of materials",
+            { Kind: StopCauseKind.BankFull } => ": the bank is full",
+            _ => "",
+        };
+        string title = Title(baseTitle + suffix);
 
         var parts = new List<string>(3);
         string target = Clean(lastAction.Target);
@@ -231,11 +243,86 @@ public static class AlertText
         int free, int max, string character, ActionInfo? action) =>
         ("🎒 Bank nearly full", Body([SlotsLeftLine(free, max)], character, action));
 
-    public static (string Title, string? Body) BankFull(string character, ActionInfo? action) =>
-        ("🛑 Bank is full", Body([], character, action));
+    public static (string Title, string? Body) BankFull(
+        string character, ActionInfo? action, IReadOnlyList<LostItem>? lost = null)
+    {
+        IReadOnlyList<string> lines = LostLine(lost) is { } line ? [line] : [];
+        return ("🛑 Bank is full", Body(lines, character, action));
+    }
 
-    public static (string Title, string? Body) RanchingOpen(string character, ActionInfo? action) =>
-        ("🐄 Ranching needs you", Body([], character, action));
+    public static (string Title, string? Body) ItemsLost(
+        IReadOnlyList<LostItem> lost, string character, ActionInfo? action)
+    {
+        IReadOnlyList<string> lines = LostLine(lost) is { } line ? [line] : [];
+        return ("🎒 Items are being lost", Body(lines, character, action));
+    }
+
+    public static (string Title, string? Body) RanchingOpen(
+        string character, ActionInfo? action, RanchingNeeds? needs = null)
+    {
+        var lines = new List<string>(5);
+        if (needs != null)
+        {
+            if (needs.Pets > 0)
+                lines.Add(needs.Pets == 1
+                    ? "✋ 1 animal wants to be petted"
+                    : $"✋ {Number(needs.Pets)} animals want to be petted");
+
+            if (needs.Repairs > 0)
+            {
+                string head = needs.Repairs == 1
+                    ? "🔨 1 enclosure needs a repair"
+                    : $"🔨 {Number(needs.Repairs)} enclosures need a repair";
+                lines.Add(needs.LowestMaintenance is { } low ? $"{head} (lowest {Number(low)}%)" : head);
+            }
+
+            if (needs.Hungry > 0)
+                lines.Add(EnclosureLine("🌾 Animals are hungry", needs.Hungry));
+            if (needs.Unhappy > 0)
+                lines.Add(EnclosureLine("💔 Animals are unhappy", needs.Unhappy));
+            if (needs.Unsatisfied > 0)
+                lines.Add(EnclosureLine("🧸 Animals are not satisfied", needs.Unsatisfied));
+        }
+        return ("🐄 Ranching needs you", Body(lines, character, action));
+    }
+
+    public static (string Title, string? Body) FeedOpen(
+        FeedSupply feed, TimeSpan? interval, DateTimeOffset at, string character, ActionInfo? action)
+    {
+        string title = Title($"🌾 {Name(feed.Name, feed.Id)} running low");
+        var parts = new List<string>(3) { $"{Number(feed.Quantity)} left" };
+
+        if (interval is { } iv && iv > TimeSpan.Zero && double.IsFinite(feed.PerFeeding) && feed.PerFeeding > 0)
+        {
+            double perHourRaw = feed.PerFeeding * TimeSpan.TicksPerHour / iv.Ticks;
+            long perHour = double.IsFinite(perHourRaw) ? (long)Math.Round(perHourRaw) : 0;
+            if (perHour > 0) parts.Add($"{Number(perHour)} an hour");
+        }
+
+        if (feed.Quantity > 0 && feed.RunsOutAt is { } target && target >= at)
+        {
+            TimeSpan left = target - at;
+            parts.Add(left < TimeSpan.FromHours(24)
+                ? $"gone in {Left(left)} ({Clock(target, at.Offset)})"
+                : $"gone in {Left(left)}");
+        }
+
+        string line = string.Join(", ", parts) + ".";
+        return (title, Body([line], character, action));
+    }
+
+    public static (string Title, string? Body) FeedOut(
+        FeedSupply feed, string character, ActionInfo? action)
+    {
+        string title = Title($"🛑 Out of {Name(feed.Name, feed.Id)}");
+        var lines = new List<string>(1);
+        if (feed.Quantity > 0 && double.IsFinite(feed.PerFeeding) && feed.PerFeeding > 0)
+        {
+            long need = (long)Math.Ceiling(feed.PerFeeding);
+            lines.Add($"{Number(feed.Quantity)} left, a feeding needs {Number(need)}.");
+        }
+        return (title, Body(lines, character, action));
+    }
 
     public static (string Title, string? Body) Death(string? enemy, MelvorLink.Core.Death death)
     {
@@ -284,6 +371,21 @@ public static class AlertText
 
     public static (string Title, string? Body) CharacterClosed(string character) =>
         ("✅ Character closed", Body([], character, action: null));
+
+    static string? LostLine(IReadOnlyList<LostItem>? lost)
+    {
+        if (lost == null || lost.Count == 0) return null;
+        var names = new List<string>(lost.Count);
+        foreach (LostItem item in lost)
+        {
+            string name = Name(item.Name, item.Id);
+            if (name.Length > 0) names.Add(name);
+        }
+        return names.Count > 0 ? $"Lost: {string.Join(", ", names)}." : null;
+    }
+
+    static string EnclosureLine(string prefix, int count) =>
+        count == 1 ? $"{prefix} in 1 enclosure" : $"{prefix} in {Number(count)} enclosures";
 
     static string Title(string text) => Cut(text, MaxTitleLength);
 
