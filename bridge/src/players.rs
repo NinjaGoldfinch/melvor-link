@@ -161,6 +161,14 @@ impl Players {
         states.flat_map(|state| state.tick(now)).collect()
     }
 
+    /// Whether the player has a current connection.
+    pub fn is_connected(&self, player: PlayerId) -> bool {
+        match &self.0[player.index()] {
+            Player::Owner(state) => state.is_connected(),
+            Player::Other(latest) => latest.is_connected(),
+        }
+    }
+
     /// None before the first snapshot.
     pub fn snapshot(&self, player: PlayerId) -> Option<Newest> {
         let (data, arrived, fresh_at) = match &self.0[player.index()] {

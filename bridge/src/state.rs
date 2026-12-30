@@ -101,6 +101,10 @@ impl<S: Kept> Latest<S> {
         self.current == Some(connection)
     }
 
+    pub fn is_connected(&self) -> bool {
+        self.current.is_some()
+    }
+
     /// Whether the snapshot was fresh. One from a connection that is no longer current is not, and changes
     /// nothing. None when it is nonsense: not null and without a `taken_at`.
     pub fn on_snapshot(&mut self, connection: u64, now: Duration, data: Value) -> Option<bool> {
@@ -189,6 +193,10 @@ impl State {
     /// When the last fresh snapshot came.
     pub fn fresh_at(&self) -> Option<Duration> {
         self.latest.fresh_at()
+    }
+
+    pub fn is_connected(&self) -> bool {
+        self.latest.is_connected()
     }
 
     /// A good `hello`. It replaces the connection before it. The result is the new one's number.

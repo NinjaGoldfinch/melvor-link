@@ -1,7 +1,9 @@
 //! The settings, from the environment only. An error names the variable and never its value.
 
 use crate::Token;
+use crate::discord::{hex, user_id};
 use axum::http::{HeaderValue, Uri};
+use ed25519_dalek::VerifyingKey;
 use std::ffi::OsString;
 use std::fmt;
 use std::net::{IpAddr, Ipv6Addr, SocketAddr};
@@ -13,6 +15,8 @@ pub const NOTIFY_URL: &str = "MELVOR_BRIDGE_NOTIFY_URL";
 pub const LISTEN: &str = "MELVOR_BRIDGE_LISTEN";
 pub const GONE_SECONDS: &str = "MELVOR_BRIDGE_GONE_SECONDS";
 pub const PLAYERS: &str = "MELVOR_BRIDGE_PLAYERS";
+pub const DISCORD_PUBLIC_KEY: &str = "MELVOR_BRIDGE_DISCORD_PUBLIC_KEY";
+pub const DISCORD_OWNER: &str = "MELVOR_BRIDGE_DISCORD_OWNER";
 
 /// The name of the owner of `MELVOR_BRIDGE_TOKEN`. [`PLAYERS`] may not list it.
 pub const OWNER: &str = "owner";
@@ -28,6 +32,17 @@ pub struct Settings {
     pub notify: NotifyTarget,
     pub listen: SocketAddr,
     pub gone_after: Duration,
+    /// None when `/discord` is off.
+    pub discord: Option<Discord>,
+}
+
+/// What `/discord` needs. None of it is a secret.
+#[derive(Debug, Clone)]
+pub struct Discord {
+    /// The application's. Never a weak one.
+    pub public_key: VerifyingKey,
+    /// Each player's Discord user id and name, the owner's under [`OWNER`].
+    pub users: Vec<(u64, String)>,
 }
 
 /// A player who is not the owner.
@@ -125,12 +140,44 @@ impl Settings {
             },
         };
 
+        let public_key = match optional(DISCORD_PUBLIC_KEY)? {
+            None => None,
+            Some(text) => Some(self::public_key(&text)?),
+        };
+        let owner = (OWNER, DISCORD_OWNER.to_owned());
+        let others = players.iter().map(|player| {
+            let name = player.name.to_ascii_uppercase();
+            let variable = format!("MELVOR_BRIDGE_PLAYER_{name}_DISCORD");
+            (player.name.as_str(), variable)
+        });
+        let mut users: Vec<(u64, String)> = Vec::new();
+        for (name, variable) in std::iter::once(owner).chain(others) {
+            match (public_key.is_some(), optional(&variable)?) {
+                (true, Some(text)) => {
+                    let Some(id) = user_id(&text) else {
+                        return wrong(&variable, "must be a Discord user id");
+                    };
+                    if users.iter().any(|(earlier, _)| *earlier == id) {
+                        return wrong(&variable, "must not be the same as another player's id");
+                    }
+                    users.push((id, name.to_owned()));
+                }
+                (true, None) => return wrong(&variable, "is missing"),
+                (false, Some(_)) => {
+                    return wrong(&variable, "is set without MELVOR_BRIDGE_DISCORD_PUBLIC_KEY");
+                }
+                (false, None) => {}
+            }
+        }
+        let discord = public_key.map(|public_key| Discord { public_key, users });
+
         Ok(Settings {
             token,
             players,
             notify,
             listen,
             gone_after: Duration::from_secs(gone_after),
+            discord,
         })
     }
 }
@@ -163,6 +210,17 @@ fn names(list: &str) -> Result<Vec<&str>> {
         }
     }
     Ok(names)
+}
+
+/// A weak key is one under which a signature can be made up without the private key.
+fn public_key(text: &str) -> Result<VerifyingKey> {
+    let Some(bytes) = hex::<32>(text.as_bytes()) else {
+        return wrong(DISCORD_PUBLIC_KEY, "must be 64 hex characters");
+    };
+    match VerifyingKey::from_bytes(&bytes) {
+        Ok(key) if !key.is_weak() => Ok(key),
+        _ => wrong(DISCORD_PUBLIC_KEY, "is not a usable Ed25519 public key"),
+    }
 }
 
 fn token(name: &str, text: String) -> Result<Token> {

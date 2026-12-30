@@ -1,9 +1,10 @@
 //! The messages the mod and the bridge exchange. The examples in
 //! `contract/examples` are read by the tests of both sides.
 //!
-//! The decisions ([`event`], [`players`], [`queue`], [`state`]) are plain code that takes the time as a value. [`server`],
-//! [`hub`] and `main.rs` are the thin parts around it.
+//! The decisions ([`discord`], [`event`], [`players`], [`queue`], [`state`], [`status`]) are plain code that
+//! takes the time as a value. [`server`], [`hub`] and `main.rs` are the thin parts around it.
 
+pub mod discord;
 pub mod event;
 pub mod hub;
 pub mod log;
@@ -12,6 +13,7 @@ pub mod queue;
 pub mod server;
 pub mod settings;
 pub mod state;
+pub mod status;
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;

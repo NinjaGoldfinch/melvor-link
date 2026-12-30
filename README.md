@@ -2,19 +2,19 @@
 
 Sends what a Melvor Idle 2 character is doing to Discord: alerts as they happen (death, low food or ammo, idle, farming, ranching, a full bank) and a status when asked. The mod only reads the game. It never changes it.
 
-**Status:** early. The mod logs snapshots and alerts to `MelvorModLoader.log`. With a settings file it also connects to a bridge, sends it both and answers its status request. The bridge passes alerts on and reports when the game has gone; status in Discord comes later. [docs/PLAN.md](docs/PLAN.md) has what comes next.
+**Status:** early. The mod logs snapshots and alerts to `MelvorModLoader.log`. With a settings file it also connects to a bridge and sends it both. The bridge passes alerts on, reports when the game has gone, and answers `/status` in Discord with each player's own game. [docs/PLAN.md](docs/PLAN.md) has what comes next.
 
 ```text
 Melvor Idle 2 (PC)          bridge                     Discord
   mod  ---- WebSocket --->  alerts --> ninja-notify --> channels
-       <--- status? ------  /melvor status <----------> the owner
+                            /discord <---- HTTPS ------ /status, from each player
 ```
 
 | Part | What it is |
 |---|---|
 | `mod/Core` | C#, no game reference: messages, thresholds, connection logic. Tested without the game |
 | `mod/Plugin` | C#, the Melvor Mod Loader plugin. Thin: reads the game and calls Core |
-| `bridge` | Rust: takes the mod's WebSocket, forwards alerts to `ninja-notify`, answers status queries |
+| `bridge` | Rust: takes the mod's WebSocket, forwards alerts to `ninja-notify`, answers `/status` |
 | `contract/examples` | Example messages, read by the tests of both sides |
 
 - [docs/DESIGN.md](docs/DESIGN.md): the decisions, and what was read in the game's code
@@ -75,6 +75,9 @@ It runs on the same server as `ninja-notify`. It builds and runs on Linux only. 
 | `MELVOR_BRIDGE_GONE_SECONDS` | optional, 300: how long without a new snapshot until the game counts as gone |
 | `MELVOR_BRIDGE_PLAYERS` | optional, the other players' names, such as `alice,bob` |
 | `MELVOR_BRIDGE_PLAYER_<NAME>_TOKEN` | the token of each listed player, with the name in capitals |
+| `MELVOR_BRIDGE_DISCORD_PUBLIC_KEY` | optional, the Discord application's public key. It turns `/status` on |
+| `MELVOR_BRIDGE_DISCORD_OWNER` | the owner's Discord user id, with the public key only |
+| `MELVOR_BRIDGE_PLAYER_<NAME>_DISCORD` | each listed player's Discord user id, with the public key only |
 
 Tokens go in a file, never in a typed command: a command line shows in the process list and stays in the shell's history. First make the file empty and readable by its owner only, then put the values in with an editor:
 
@@ -98,6 +101,15 @@ MELVOR_BRIDGE_PLAYER_ALICE_TOKEN=example-token-not-real
 MELVOR_BRIDGE_PLAYER_BOB_TOKEN=example-token-not-real
 ```
 
+For `/status` in Discord the file also has these, all of them or none. None is a secret. [deploy/README.md](deploy/README.md#the-discord-command-once) has how the application is made.
+
+```sh
+MELVOR_BRIDGE_DISCORD_PUBLIC_KEY=<public key>
+MELVOR_BRIDGE_DISCORD_OWNER=<the owner's Discord user id>
+MELVOR_BRIDGE_PLAYER_ALICE_DISCORD=<alice's Discord user id>
+MELVOR_BRIDGE_PLAYER_BOB_DISCORD=<bob's Discord user id>
+```
+
 Then:
 
 ```sh
@@ -106,7 +118,7 @@ set -a; . ./bridge.env; set +a
 ./target/release/melvor-bridge
 ```
 
-A service manager can read the same file, as with systemd's `EnvironmentFile=`. `GET /healthz` answers JSON with the version, such as `{"ok":true,"version":"0.1.0"}`. When the bridge runs on a server, `address` in the mod's settings is the tunnel's `wss://` address. [docs/DESIGN.md](docs/DESIGN.md#the-bridge) has its limits.
+A service manager can read the same file, as with systemd's `EnvironmentFile=`. `GET /healthz` answers JSON with the version, such as `{"ok":true,"version":"0.2.0"}`. When the bridge runs on a server, `address` in the mod's settings is the tunnel's `wss://` address. [docs/DESIGN.md](docs/DESIGN.md#the-bridge) has its limits.
 
 ## After a game update
 
