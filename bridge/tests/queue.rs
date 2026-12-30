@@ -4,6 +4,7 @@ use common::alert;
 use melvor_bridge::event::HubEvent;
 use melvor_bridge::log::LogLimit;
 use melvor_bridge::queue::{Answer, Outcome, Queue};
+use melvor_bridge::state::{Alert, State};
 use std::time::Duration;
 
 fn event(id: &str, key: &str) -> HubEvent {
@@ -157,6 +158,40 @@ fn at_most_256_wait_and_events_without_a_key_never_replace_each_other() {
     // There is room again, so the next drop is said.
     assert!(queue.push(keyless.clone()).is_none());
     assert!(queue.push(keyless).is_some());
+}
+
+#[test]
+fn with_the_hub_down_for_50_minutes_one_renewal_of_each_key_waits() {
+    let at = Duration::from_secs;
+    let mut state = State::new(at(300), at(1_798_507_200));
+    let connection = state.hello(at(0));
+    let mut queue = Queue::default();
+    for name in ["food", "bank"] {
+        let data = alert(&format!("a:{name}:1"), name, "open");
+        let Alert::PassOn(event) = state.alert(connection, at(0), &data) else {
+            panic!("not passed on");
+        };
+        queue.push(*event);
+    }
+    let mut newest = Vec::new();
+    for now in 1..=50 * 60 {
+        // The sender takes one, and the hub does not answer.
+        queue.next_to_send();
+        answer(&mut queue, now, Answer::None);
+        if let Some(event) = state.renewal(at(now)) {
+            newest.push(event.id.clone());
+            queue.push(event);
+        }
+    }
+    assert_eq!(newest.len(), 4);
+
+    let mut sent = Vec::new();
+    while let Some(next) = queue.next_to_send() {
+        sent.push(next.id);
+        answer(&mut queue, 3000, status(202));
+    }
+    // The one being sent stays.
+    assert_eq!(sent, ["a:food:1", &newest[2], &newest[3]]);
 }
 
 #[test]

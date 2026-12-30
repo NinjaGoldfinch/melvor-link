@@ -3,7 +3,7 @@
 //!
 //! `now` is the time since the bridge started, by its own clock. The PC's times are never compared with it.
 
-use crate::event::{EXPIRES_IN_SECONDS, GAME_KEY, HubEvent, MAX_TEXT, SERVICE};
+use crate::event::{GAME_EXPIRES_IN_SECONDS, GAME_KEY, HubEvent, MAX_TEXT, SERVICE};
 use crate::status::{self, LastActive};
 use serde_json::{Map, Value};
 use std::collections::{HashSet, VecDeque};
@@ -13,6 +13,8 @@ pub const MAX_IDS: usize = 1024;
 pub const MAX_OPEN: usize = 256;
 /// How long after a `hello` the mod has to send again what is still open.
 pub const REPEAT_WAIT: Duration = Duration::from_secs(30);
+/// How long after it was last passed on an open alert is passed on again, so that the hub does not close it.
+pub const RENEW_AFTER: Duration = Duration::from_secs(20 * 60);
 
 /// What became of a mod's alert.
 #[derive(Debug)]
@@ -27,13 +29,17 @@ pub enum Alert {
     Nowhere,
 }
 
-/// An alert that is open: only what is needed to resolve it.
+/// An alert that is open: what is needed to renew it and to resolve it.
 struct Open {
+    /// The mod's id, also when the event went out with one of the bridge's.
     id: String,
-    kind: String,
-    severity: String,
     key: String,
+    /// Apart from the event's fields, for the bridge's own "resolved".
     character: Option<String>,
+    /// As it was last passed on for the mod.
+    event: HubEvent,
+    /// When it was last passed on, a renewal included.
+    passed_on: Duration,
 }
 
 /// How a snapshot is kept.
@@ -253,7 +259,7 @@ impl State {
         )])
     }
 
-    pub fn alert(&mut self, connection: u64, data: &Value) -> Alert {
+    pub fn alert(&mut self, connection: u64, now: Duration, data: &Value) -> Alert {
         if !self.latest.is_current(connection) {
             return Alert::Stale;
         }
@@ -283,10 +289,10 @@ impl State {
             if event.is_open() && self.open.len() < MAX_OPEN {
                 self.open.push(Open {
                     id: mod_id,
-                    kind: event.kind.clone(),
-                    severity: event.severity.clone(),
                     key: key.clone(),
                     character: character(event.fields.get("character")),
+                    event: event.clone(),
+                    passed_on: now,
                 });
             }
         }
@@ -339,12 +345,28 @@ impl State {
         events
     }
 
+    /// The open alert to pass on again, when one is due: the same event with a new id. One for each call,
+    /// the one that was passed on longest ago first, so that many never fill the queue or the hub's rate
+    /// limit.
+    pub fn renewal(&mut self, now: Duration) -> Option<HubEvent> {
+        let due = self
+            .open
+            .iter_mut()
+            .filter(|open| now.saturating_sub(open.passed_on) >= RENEW_AFTER)
+            .min_by_key(|open| open.passed_on)?;
+        due.passed_on = now;
+        let mut event = due.event.clone();
+        // Not remembered: the ids in `ids` and in `open` are the mod's.
+        event.id = self.new_id();
+        Some(event)
+    }
+
     fn resolve(&mut self, open: Open, now: Duration, title: &str) -> HubEvent {
         self.ids.retain(|(id, _)| *id != open.id);
         self.remember(open.id, true);
         self.own_event(
             now,
-            (&open.kind, &open.severity, &open.key),
+            (&open.event.kind, &open.event.severity, &open.key),
             "resolved",
             title,
             open.character,
@@ -390,7 +412,8 @@ impl State {
             title: title.into(),
             fields,
             occurred_at,
-            expires_in_seconds: (state == "open").then_some(EXPIRES_IN_SECONDS),
+            // Only `game.gone` is ever opened here.
+            expires_in_seconds: (state == "open").then_some(GAME_EXPIRES_IN_SECONDS),
         }
     }
 

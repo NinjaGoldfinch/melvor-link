@@ -102,7 +102,7 @@ enum Player {
 /// The alerts rule is here and nowhere else: **only the owner's alerts reach the hub.** The owner has a
 /// [`State`]. Another player has only a [`Latest`], which can make no event for the hub and keeps nothing of
 /// an alert: only the newest snapshot, when a fresh one last came, and what the last one that was not null
-/// said was running. Its snapshot is kept as text, so that many of them fit in little memory.
+/// said was running. So only the owner's open alerts are ever renewed. Its snapshot is kept as text, so that many of them fit in little memory.
 pub struct Players {
     players: Vec<Player>,
     started: Duration,
@@ -151,9 +151,9 @@ impl Players {
         }
     }
 
-    pub fn alert(&mut self, connection: Connection, data: &Value) -> Alert {
+    pub fn alert(&mut self, connection: Connection, now: Duration, data: &Value) -> Alert {
         match &mut self.players[connection.player.index()] {
-            Player::Owner(state) => state.alert(connection.number, data),
+            Player::Owner(state) => state.alert(connection.number, now, data),
             Player::Other(_) => Alert::Nowhere,
         }
     }
@@ -174,6 +174,14 @@ impl Players {
             Player::Other(_) => None,
         });
         states.flat_map(|state| state.tick(now)).collect()
+    }
+
+    /// The open alert to pass on again, when one is due (see [`State::renewal`]).
+    pub fn renewal(&mut self, now: Duration) -> Option<HubEvent> {
+        self.players.iter_mut().find_map(|player| match player {
+            Player::Owner(state) => state.renewal(now),
+            Player::Other(_) => None,
+        })
     }
 
     /// Whether the player has a current connection.
