@@ -4,10 +4,10 @@
 //! `now` is the time since the bridge started, by its own clock. The PC's times are never compared with it.
 
 use crate::event::{EXPIRES_IN_SECONDS, GAME_KEY, HubEvent, MAX_TEXT, SERVICE};
+use crate::status::{self, LastActive};
 use serde_json::{Map, Value};
 use std::collections::{HashSet, VecDeque};
-use std::fmt::Write;
-use std::time::{Duration, UNIX_EPOCH};
+use std::time::Duration;
 
 pub const MAX_IDS: usize = 1024;
 pub const MAX_OPEN: usize = 256;
@@ -57,8 +57,8 @@ impl Kept for String {
     }
 }
 
-/// What the bridge has of every player: which connection is current, and the newest snapshot. It makes no
-/// event for the hub.
+/// What the bridge has of every player: which connection is current, the newest snapshot, and what the last
+/// one that was not null said was running. It makes no event for the hub.
 pub struct Latest<S> {
     connections: u64,
     current: Option<u64>,
@@ -66,6 +66,8 @@ pub struct Latest<S> {
     taken_at: Option<String>,
     /// None while the last snapshot was null, or before the first one.
     fresh_at: Option<Duration>,
+    /// Of the last snapshot that was not null. A null one leaves it.
+    last: Option<LastActive>,
 }
 
 impl<S> Default for Latest<S> {
@@ -76,6 +78,7 @@ impl<S> Default for Latest<S> {
             snapshot: None,
             taken_at: None,
             fresh_at: None,
+            last: None,
         }
     }
 }
@@ -123,6 +126,10 @@ impl<S: Kept> Latest<S> {
                 self.taken_at = Some(taken_at.to_owned());
                 self.fresh_at = Some(now);
             }
+            // By `fresh_at`, so one sent again does not move it.
+            self.last = self
+                .fresh_at
+                .map(|seen_at| status::last_active(&data, seen_at));
             fresh
         };
         self.snapshot = Some((S::keep(data), now));
@@ -137,6 +144,11 @@ impl<S: Kept> Latest<S> {
     /// When the last fresh snapshot came. None while the last one was null, or before the first one.
     pub fn fresh_at(&self) -> Option<Duration> {
         self.fresh_at
+    }
+
+    /// None before the first snapshot that was not null.
+    pub fn last(&self) -> Option<&LastActive> {
+        self.last.as_ref()
     }
 }
 
@@ -193,6 +205,11 @@ impl State {
     /// When the last fresh snapshot came.
     pub fn fresh_at(&self) -> Option<Duration> {
         self.latest.fresh_at()
+    }
+
+    /// See [`Latest::last`].
+    pub fn last(&self) -> Option<&LastActive> {
+        self.latest.last()
     }
 
     pub fn is_connected(&self) -> bool {
@@ -360,11 +377,8 @@ impl State {
         if let Some(character) = character {
             fields.insert("character".into(), character.into());
         }
-        let mut occurred_at = String::new();
-        if let Some(time) = UNIX_EPOCH.checked_add(self.started.saturating_add(now)) {
-            // It fails after the year 9999, which `main` refuses at the start.
-            let _ = write!(occurred_at, "{}", humantime::format_rfc3339_millis(time));
-        }
+        // Empty after the year 9999, which `main` refuses at the start.
+        let occurred_at = status::wall_clock(self.started, now).unwrap_or_default();
         HubEvent {
             v: 1,
             id: self.new_id(),

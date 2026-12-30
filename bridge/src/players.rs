@@ -7,6 +7,7 @@ use crate::Token;
 use crate::event::HubEvent;
 use crate::settings::{OWNER, PlayerToken};
 use crate::state::{Alert, Latest, State};
+use crate::status::LastActive;
 use serde_json::Value;
 use std::time::Duration;
 use subtle::ConditionallySelectable;
@@ -87,6 +88,8 @@ pub struct Newest {
     pub arrived: Duration,
     /// When the last fresh one came. None when the snapshot is null.
     pub fresh_at: Option<Duration>,
+    /// Of the last snapshot that was not null. None before the first one.
+    pub last: Option<LastActive>,
 }
 
 enum Player {
@@ -98,8 +101,12 @@ enum Player {
 ///
 /// The alerts rule is here and nowhere else: **only the owner's alerts reach the hub.** The owner has a
 /// [`State`]. Another player has only a [`Latest`], which can make no event for the hub and keeps nothing of
-/// an alert. Its snapshot is kept as text, so that many of them fit in little memory.
-pub struct Players(Vec<Player>);
+/// an alert: only the newest snapshot, when a fresh one last came, and what the last one that was not null
+/// said was running. Its snapshot is kept as text, so that many of them fit in little memory.
+pub struct Players {
+    players: Vec<Player>,
+    started: Duration,
+}
 
 impl Players {
     /// `started` is the wall-clock time of the start, since 1970.
@@ -108,12 +115,20 @@ impl Players {
             0 => Player::Owner(Box::new(State::new(gone_after, started))),
             _ => Player::Other(Latest::default()),
         });
-        Players(players.collect())
+        Players {
+            players: players.collect(),
+            started,
+        }
+    }
+
+    /// The wall-clock time of the start, since 1970.
+    pub fn started(&self) -> Duration {
+        self.started
     }
 
     /// A good `hello`. It replaces the same player's connection before it.
     pub fn hello(&mut self, player: PlayerId, now: Duration) -> Connection {
-        let number = match &mut self.0[player.index()] {
+        let number = match &mut self.players[player.index()] {
             Player::Owner(state) => state.hello(now),
             Player::Other(latest) => latest.hello(),
         };
@@ -127,7 +142,7 @@ impl Players {
         now: Duration,
         data: Value,
     ) -> Option<Vec<HubEvent>> {
-        match &mut self.0[connection.player.index()] {
+        match &mut self.players[connection.player.index()] {
             Player::Owner(state) => state.on_snapshot(connection.number, now, data),
             Player::Other(latest) => {
                 latest.on_snapshot(connection.number, now, data)?;
@@ -137,14 +152,14 @@ impl Players {
     }
 
     pub fn alert(&mut self, connection: Connection, data: &Value) -> Alert {
-        match &mut self.0[connection.player.index()] {
+        match &mut self.players[connection.player.index()] {
             Player::Owner(state) => state.alert(connection.number, data),
             Player::Other(_) => Alert::Nowhere,
         }
     }
 
     pub fn ended(&mut self, connection: Connection, now: Duration) {
-        match &mut self.0[connection.player.index()] {
+        match &mut self.players[connection.player.index()] {
             Player::Owner(state) => state.ended(connection.number, now),
             Player::Other(latest) => {
                 latest.ended(connection.number);
@@ -154,7 +169,7 @@ impl Players {
 
     /// What time alone brings about.
     pub fn tick(&mut self, now: Duration) -> Vec<HubEvent> {
-        let states = self.0.iter_mut().filter_map(|player| match player {
+        let states = self.players.iter_mut().filter_map(|player| match player {
             Player::Owner(state) => Some(state),
             Player::Other(_) => None,
         });
@@ -163,7 +178,7 @@ impl Players {
 
     /// Whether the player has a current connection.
     pub fn is_connected(&self, player: PlayerId) -> bool {
-        match &self.0[player.index()] {
+        match &self.players[player.index()] {
             Player::Owner(state) => state.is_connected(),
             Player::Other(latest) => latest.is_connected(),
         }
@@ -171,20 +186,22 @@ impl Players {
 
     /// None before the first snapshot.
     pub fn snapshot(&self, player: PlayerId) -> Option<Newest> {
-        let (data, arrived, fresh_at) = match &self.0[player.index()] {
+        let (data, arrived, fresh_at, last) = match &self.players[player.index()] {
             Player::Owner(state) => {
                 let (data, arrived) = state.snapshot()?;
-                (data.clone(), arrived, state.fresh_at())
+                (data.clone(), arrived, state.fresh_at(), state.last())
             }
             Player::Other(latest) => {
                 let (text, arrived) = latest.snapshot()?;
-                (serde_json::from_str(text).ok()?, arrived, latest.fresh_at())
+                let data = serde_json::from_str(text).ok()?;
+                (data, arrived, latest.fresh_at(), latest.last())
             }
         };
         Some(Newest {
             data,
             arrived,
             fresh_at,
+            last: last.cloned(),
         })
     }
 }
