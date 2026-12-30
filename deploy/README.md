@@ -1,0 +1,127 @@
+# Releasing and deploying the bridge
+
+A `v*` tag builds the bridge and publishes a GitHub release ([release.yml](../.github/workflows/release.yml)). It deploys nothing. Putting a release on the server is a second workflow that the owner starts by hand ([deploy.yml](../.github/workflows/deploy.yml)). [docs/DESIGN.md](../docs/DESIGN.md#release-and-deploy) has the limits that are accepted with this.
+
+What is said here about the server's side was checked against `NinjaGoldfinch/ninja-actions` at commit 9d6ce2f on 2026-12-30. Its `v1` tag can move.
+
+## Setting up, once
+
+In this order. Run the server's commands as root, from a checkout of this repository unless a step says otherwise.
+
+### 1. The user
+
+A system user with no home and no login shell:
+
+```sh
+useradd --system --user-group --no-create-home --home-dir /nonexistent --shell /usr/sbin/nologin melvor-bridge
+```
+
+### 2. The environment file
+
+Make it empty and readable by root only, then fill it in with an editor. [env.example](env.example) lists the variables.
+
+```sh
+install -d -m 0755 /etc/melvor-bridge
+install -m 0600 -o root -g root /dev/null /etc/melvor-bridge/env
+editor /etc/melvor-bridge/env
+```
+
+Leave `MELVOR_BRIDGE_LISTEN` out. The deploy's health address is fixed at `127.0.0.1:8790`, so another value makes every deploy fail its health check, and the first one has nothing to go back to.
+
+### 3. The unit
+
+Install and enable it. Do not start it: there is no program yet.
+
+```sh
+install -m 0644 -o root -g root deploy/melvor-bridge.service /etc/systemd/system/melvor-bridge.service
+systemd-analyze verify /etc/systemd/system/melvor-bridge.service
+systemctl daemon-reload
+systemctl enable melvor-bridge.service
+```
+
+Before the first deploy, a complaint from `verify` that the `ExecStart` file is missing is expected.
+
+### 4. The deploy key
+
+First the settings of this repository on GitHub, all of them before the key is stored, in this order:
+
+1. A rule for `main`: it changes only through a pull request, with no force push and no deletion. Without it, whoever can push a branch can push to `main`, and limiting the environment to `main` protects nothing.
+2. An environment `prod`, with deployment branches and tags set to selected ones and exactly one rule: the branch `main`. No tag rule and no `refs/pull/*/merge`.
+3. A rule for tags `v*`: only the owner creates, moves or deletes them.
+4. Immutable releases on, so that the files and the tag of a published release cannot be changed.
+5. A test: start `deploy.yml` from another branch and see it refused before any step runs. Check that no repository secret is called `DEPLOY_SSH_KEY`.
+
+Then, on your own machine, make a key for this service alone, without a passphrase because the action cannot type one. Store the private half as a secret of the environment and delete the file:
+
+```sh
+ssh-keygen -t ed25519 -N '' -C ci-melvor-bridge -f <file>
+gh secret set DEPLOY_SSH_KEY --env prod --repo NinjaGoldfinch/melvor-link < <file>
+rm <file>
+```
+
+In the same environment, set the variables `DEPLOY_HOST` (the server) and `DEPLOY_KNOWN_HOSTS` (the server's own host key line). Take that line from the server itself, or from the `prod` environment of another service of yours on it, never from an unchecked `ssh-keyscan`.
+
+Last, on the server, as root, from a checkout of `ninja-actions`, with the one line of `<file>.pub` as the key:
+
+```sh
+infra/deploy-host-add.sh melvor-bridge --unit melvor-bridge.service --health-url http://127.0.0.1:8790/healthz --key '<public key>'
+```
+
+It refuses when the unit is not installed, and it refuses a key already used for another service. It gives `/srv/melvor-bridge` and `releases/` to the user `deploy`, lets the key run `ninja-deploy melvor-bridge` and nothing else, and lets `deploy` run `systemctl restart` and `status` for this unit only.
+
+`infra/deploy-host-setup.sh` has already run on this server for another service. Do not run it again for this one: it replaces the installed `ninja-deploy` for every service on the server.
+
+### 5. The first release
+
+See [Release](#release), and watch the run: it cannot be tried before the first tag.
+
+### 6. The first deploy
+
+This repository's commit ids are 64 hex characters (SHA-256), not 40. Before the first deploy, check in `ninja-actions` that neither `infra/deploy.sh` nor `deploy/action.yml` expects 40, in `version.json` or in the commit status.
+
+See [Deploy and roll back](#deploy-and-roll-back), and watch this run too: it cannot be tried earlier either. Then, on the server, look at the unit and its log, among other things for a kill by the system call filter:
+
+```sh
+systemctl status melvor-bridge
+journalctl -u melvor-bridge -n 50
+```
+
+If the first deploy fails, there is no release to go back to: it says `no previous release to roll back to`, `current` stays on the failed release and the unit keeps restarting. Stop it with `systemctl stop melvor-bridge`, or fix the cause.
+
+## Release
+
+1. In a pull request, raise `version` in `bridge/Cargo.toml` and the version of `melvor-bridge` in `Cargo.lock`, and merge it.
+2. Tag that commit on `main` with `v` and the new version, and push the tag. For version 0.2.0:
+
+```sh
+git switch main && git pull
+git tag v0.2.0
+git push origin v0.2.0
+```
+
+The first release can be tagged `v0.1.0` without step 1. The run checks the whole repository, builds, and publishes `melvor-bridge-x86_64-linux.tar.gz` and `SHA256SUMS`. It never overwrites a release. A failed `release` job can be run again; delete a draft release that was left over by hand first.
+
+## Deploy and roll back
+
+On GitHub, under Actions, run `deploy` from `main` with `env` `prod` and the release's tag as `version`. Or:
+
+```sh
+gh workflow run deploy.yml --ref main -f env=prod -f version=v0.1.0
+```
+
+It refuses a tag that is not on `main`. The server unpacks the release, points `current` at it, restarts the unit and waits for `/healthz` to give the new version. If that does not happen within 30 seconds, it puts the release before back.
+
+To roll back, deploy an older tag. The server keeps the last five releases.
+
+## The log
+
+On the server:
+
+```sh
+journalctl -u melvor-bridge
+journalctl -u melvor-bridge -f
+```
+
+## Changes made by hand
+
+A deploy changes the program only. A change to [melvor-bridge.service](melvor-bridge.service) or to the environment file is made by hand. For the unit, install it again as in step 3, then run `systemctl daemon-reload` and `systemctl restart melvor-bridge`. After a change to `/etc/melvor-bridge/env`, run `systemctl restart melvor-bridge`.

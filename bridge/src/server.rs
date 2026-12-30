@@ -176,7 +176,7 @@ impl Bridge {
     {
         let router = Router::new()
             .route("/", get(upgrade))
-            .route("/healthz", get(|| async { VERSION }))
+            .route("/healthz", get(healthz))
             .with_state(self.shared.clone());
         tokio::spawn(async move {
             let connection = hyper::server::conn::http1::Builder::new()
@@ -238,6 +238,12 @@ impl Bridge {
         self.stop(tasks).await;
         Ok(())
     }
+}
+
+/// The deploy reads the version from here, to tell the new program from the old one.
+async fn healthz() -> impl IntoResponse {
+    let body = format!(r#"{{"ok":true,"version":"{VERSION}"}}"#);
+    ([(header::CONTENT_TYPE, "application/json")], body)
 }
 
 async fn upgrade(

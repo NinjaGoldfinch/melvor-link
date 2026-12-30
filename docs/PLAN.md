@@ -80,6 +80,15 @@ The mod decides when something needs the owner, and writes each alert to its log
 
 Changed from the task's text, **Proposed**: the client is `hyper` itself and not `hyper-util`'s pooled one, so there is no pool, redirect or proxy code; `http-body-util` is not needed; `humantime` writes the times of the bridge's own events. See also the hub's 8 KB buffer in docs/DESIGN.md.
 
+## Release and deploy the bridge
+
+The first real tag, the first deploy and the unit on the server are still to be tried, by the owner ([deploy/README.md](../deploy/README.md)).
+
+- [x] `/healthz` answers JSON with the version, so that a deploy can tell the new program from the old one
+- [x] `release.yml`: a `v*` tag builds a static bridge and publishes a release
+- [x] `deploy.yml`: the owner puts one release on the server by hand
+- [x] `deploy/`: the unit, an example environment file and the owner's instructions
+
 ## 4. Set it up (the owner, no agent)
 
 - [ ] `ninja-notify` has a token for the bridge and a route for `melvor-idle-2`, with a Discord channel and an ntfy topic of its own
