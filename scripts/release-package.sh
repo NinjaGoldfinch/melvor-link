@@ -3,8 +3,9 @@
 #
 #   scripts/release-package.sh <binary> <version> <commit> <built_at> <output directory>
 #
-# The version has no `v`, the commit is 40 hex characters and built_at is like 2026-01-01T00:00:00Z. The
-# output directory must be missing or empty. Every input is checked before anything is written.
+# The version has no `v`, the commit is a full object id (40 hex characters with SHA-1, 64 with SHA-256) and
+# built_at is like 2026-01-01T00:00:00Z. The output directory must be missing or empty. Every input is
+# checked before anything is written.
 set -euo pipefail
 export LC_ALL=C
 
@@ -23,8 +24,8 @@ output=$5
 [[ ! -L $binary && -f $binary && -x $binary ]] || fail "the binary is not a regular executable file"
 [[ "v$version" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$ ]] \
   || fail "the version is not of the form 1.2.3 or 1.2.3-rc.1"
-[[ $commit =~ ^[0-9a-f]{40}$ ]] \
-  || fail "the commit is not 40 lower-case hex characters: $(printf '%q' "${commit:0:100}")"
+[[ $commit =~ ^([0-9a-f]{40}|[0-9a-f]{64})$ ]] \
+  || fail "the commit is not 40 or 64 lower-case hex characters: $(printf '%q' "${commit:0:100}")"
 [[ $built_at =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$ ]] \
   || fail "built_at is not like 2026-01-01T00:00:00Z"
 mtime=$(date -u -d "$built_at" +%s 2>/dev/null) || fail "built_at is not a real time"

@@ -77,6 +77,8 @@ See [Release](#release), and watch the run: it cannot be tried before the first 
 
 ### 6. The first deploy
 
+This repository's commit ids are 64 hex characters (SHA-256), not 40. Before the first deploy, check in `ninja-actions` that neither `infra/deploy.sh` nor `deploy/action.yml` expects 40, in `version.json` or in the commit status.
+
 See [Deploy and roll back](#deploy-and-roll-back), and watch this run too: it cannot be tried earlier either. Then, on the server, look at the unit and its log, among other things for a kill by the system call filter:
 
 ```sh

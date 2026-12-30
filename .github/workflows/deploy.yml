@@ -48,7 +48,8 @@ jobs:
           # The tag must be on main. An older one passes, so that rolling back works.
           commit=$(gh api "repos/$REPO/commits/refs/tags/$VERSION" --jq .sha) \
             || refuse "the tag of this version cannot be read"
-          [[ $commit =~ ^[0-9a-f]{40}$ ]] || refuse "the tag of this version cannot be read"
+          # 40 characters with SHA-1, 64 with SHA-256.
+          [[ $commit =~ ^([0-9a-f]{40}|[0-9a-f]{64})$ ]] || refuse "the tag of this version cannot be read"
           ahead=$(gh api "repos/$REPO/compare/$GITHUB_SHA...$commit" --jq .ahead_by) \
             || refuse "the tag cannot be compared with main"
           [[ $ahead == 0 ]] || refuse "the tag of this version is not on main"
