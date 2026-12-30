@@ -5,10 +5,15 @@ using GamesByMalcs.Melvor2.Core.QueuedTimers;
 using GamesByMalcs.Melvor2.Core.TickTimer;
 using GamesByMalcs.Melvor2.Data.Items;
 using GamesByMalcs.Melvor2.Entities;
+using GamesByMalcs.Melvor2.Entities.Agility;
 using GamesByMalcs.Melvor2.Entities.Bank;
 using GamesByMalcs.Melvor2.Entities.Combat;
 using GamesByMalcs.Melvor2.Entities.Farming;
+using GamesByMalcs.Melvor2.Entities.Firemaking;
+using GamesByMalcs.Melvor2.Entities.Fishing;
+using GamesByMalcs.Melvor2.Entities.Hunting;
 using GamesByMalcs.Melvor2.Entities.Ranching;
+using GamesByMalcs.Melvor2.Entities.Thieving;
 using GamesByMalcs.Melvor2.EventLog;
 using GamesByMalcs.Melvor2.Settings;
 using MelvorLink.Core;
@@ -29,10 +34,12 @@ internal sealed class GameReader
         ActionInfo? action = Action(game, now, combat);
         IReadOnlyList<LogEntry>? entries = ReadLog(game, now);
         bool? stopsWhenFull = ReadStopsWhenFull();
+        BankInfo? bank = Bank(game, entries, now);
         return new Snapshot(
             now, "running", game.CharacterName, action, combat,
-            Farming(game, now), Ranching(game, now), Bank(game, entries, now),
-            StopReasons.Stopped(action, entries, stopsWhenFull));
+            Farming(game, bank, now), Ranching(game, now), bank,
+            StopReasons.Stopped(action, entries, stopsWhenFull),
+            Bonfire(game, now));
     }
 
     public static T? Entity<T>(Game game, string id) where T : GameEntity =>
@@ -42,7 +49,68 @@ internal sealed class GameReader
     {
         if (game.ActionManager.ActiveActions.LastOrDefault() is not { } action) return null;
         (IReadOnlyList<SkillInfo>? skills, IReadOnlyList<UsedSupply>? supplies) = Tracked(action.Entity, now, combat);
-        return new ActionInfo(action.Entity.Id, action.CurrentDescription?.DisplayName.Text ?? "", skills, supplies);
+        HeldItem? food = ActionFood(action.Entity);
+        HeldItem? bait = ActionBait(action.Entity);
+        return new ActionInfo(action.Entity.Id, action.CurrentDescription?.DisplayName.Text ?? "", skills, supplies, food, bait);
+    }
+
+    static HeldItem? ActionFood(GameEntity entity)
+    {
+        try
+        {
+            Item? item = null;
+            int quantity = 0;
+            if (entity is ThievingEntity thieving)
+            {
+                item = thieving.Food.SelectedFood?.Item;
+                if (item != null) quantity = thieving.Food.Inventory.GetQuantity(item);
+            }
+            else if (entity is AgilityEntity agility)
+            {
+                item = agility.Food.SelectedFood?.Item;
+                if (item != null) quantity = agility.Food.Inventory.GetQuantity(item);
+            }
+            if (item == null) return null;
+            string name = "";
+            try { name = item.DisplayName.GetPluralText(1); }
+            catch { }
+            return new HeldItem(item.Id, name, quantity);
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    static HeldItem? ActionBait(GameEntity entity)
+    {
+        try
+        {
+            Item? item = null;
+            int quantity = 0;
+            if (entity is FishingEntity fishing)
+            {
+                item = fishing.BaitComponent.SelectedBait;
+                if (item != null) quantity = fishing.BaitComponent.Inventory.GetQuantity(item);
+            }
+            else if (entity is HuntingEntity hunting)
+            {
+                if (hunting.Action.CurrentAnimal is { UseBait: true } current && current.Animal.PreferredBait is { } preferred)
+                {
+                    item = preferred;
+                    quantity = hunting.Action.Inventory.GetQuantity(item);
+                }
+            }
+            if (item == null) return null;
+            string name = "";
+            try { name = item.DisplayName.GetPluralText(1); }
+            catch { }
+            return new HeldItem(item.Id, name, quantity);
+        }
+        catch
+        {
+            return null;
+        }
     }
 
     static (IReadOnlyList<SkillInfo>? Skills, IReadOnlyList<UsedSupply>? Supplies) Tracked(
@@ -153,7 +221,7 @@ internal sealed class GameReader
         return new Supply(needed.Id, 0, Name: needed.DisplayName.Text);   // the game takes an empty stack off
     }
 
-    FarmingInfo? Farming(Game game, DateTimeOffset now)
+    FarmingInfo? Farming(Game game, BankInfo? bank, DateTimeOffset now)
     {
         if (Entity<FarmingEntity>(game, "MelvorBase:Farming") is not { } farming) return null;
         var plotReadings = new List<PlotReading>();
@@ -173,7 +241,106 @@ internal sealed class GameReader
             }
         }
         FarmingInfo info = PlotSorting.Count(plotReadings);
-        return info with { AutomationItems = ReadAutomation(farming, maxCosts, info.Empty, now) };
+        IReadOnlyList<FarmFailure>? failing = ReadFarmFailures(farming, bank);
+        (MillInfo? mill, bool millRead) = ReadMill(farming);
+        return info with
+        {
+            AutomationItems = ReadAutomation(farming, maxCosts, info.Empty, now),
+            Failing = failing,
+            Mill = mill,
+            MillRead = millRead,
+        };
+    }
+
+    static IReadOnlyList<FarmFailure>? ReadFarmFailures(FarmingEntity farming, BankInfo? bank)
+    {
+        try
+        {
+            var readings = new List<FarmingAutomationReading>();
+            foreach (var plot in farming.Passive.ActivePlots.Values)
+            {
+                if (!plot.IsPurchased) continue;
+                var selected = plot.SelectedRecipe;
+                string? recipeName = null;
+                if (selected != null)
+                {
+                    try { recipeName = selected.Recipe.DisplayName.Text; }
+                    catch { }
+                }
+
+                Item? harvestProduct = plot.ReadyToHarvestProduct?.Item;
+                string? harvestName = null;
+                if (harvestProduct != null)
+                {
+                    try { harvestName = harvestProduct.DisplayName.GetPluralText(1); }
+                    catch { }
+                }
+
+                var compost = plot.SelectedCompost;
+                string? compostName = null;
+                if (compost != null)
+                {
+                    try { compostName = compost.DisplayName.GetPluralText(1); }
+                    catch { }
+                }
+
+                readings.Add(new FarmingAutomationReading(
+                    plot.AutoPlant,
+                    plot.CanPlant,
+                    selected?.Recipe.Id,
+                    recipeName,
+                    selected != null && selected.Requirements.AreMet,
+                    selected != null && (selected.AutomationRequirements == null || selected.AutomationRequirements.AreMet),
+                    selected != null && plot.CanAffordSelectedRecipe(),
+                    plot.AutoHarvest,
+                    plot.CanHarvest,
+                    harvestProduct?.Id,
+                    harvestName,
+                    harvestProduct != null ? farming.Passive.Inventory.GetQuantity(harvestProduct) : 0,
+                    plot.AutoCompost,
+                    plot.Plot.Category.CanCompost,
+                    compost?.Id,
+                    compostName,
+                    compost != null ? farming.Passive.Inventory.GetQuantity(compost) : 0));
+            }
+            return FarmFailures.List(readings, bank);
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    static (MillInfo? Mill, bool Read) ReadMill(FarmingEntity farming)
+    {
+        try
+        {
+            if (farming.GrainMill is not { } grainMill) return (null, false);
+            if (grainMill.SelectedRecipe is not { } recipe) return (null, true);
+            string name = "";
+            try { name = recipe.Recipe.DisplayName.Text; }
+            catch { }
+            return (new MillInfo(grainMill.IsActive, grainMill.CanCreateRecipe(recipe), name) { RecipeId = recipe.Recipe.Id }, true);
+        }
+        catch
+        {
+            return (null, false);
+        }
+    }
+
+    static BonfireInfo? Bonfire(Game game, DateTimeOffset now)
+    {
+        try
+        {
+            if (Entity<FiremakingEntity>(game, "MelvorBase:Firemaking") is not { } firemaking) return null;
+            var bonfire = firemaking.Bonfire;
+            var timer = bonfire.DurationTimer;
+            return Bonfires.Read(bonfire.IsActive, timer.HasTime, timer.Paused, timer.TimeLeft, now);
+        }
+        catch
+        {
+            return null;
+        }
     }
 
     IReadOnlyList<Supply> ReadAutomation(

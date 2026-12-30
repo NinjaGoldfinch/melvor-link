@@ -7,7 +7,17 @@ namespace MelvorLink.Core;
 public sealed record Snapshot(
     DateTimeOffset TakenAt, string GameState, string Character, ActionInfo? Action,
     CombatInfo? Combat, FarmingInfo? Farming, RanchingInfo? Ranching, BankInfo? Bank,
-    StoppedInfo? Stopped = null);
+    StoppedInfo? Stopped = null, BonfireInfo? Bonfire = null);
+
+/// <summary>A food or bait item held for a non-combat activity.</summary>
+public sealed record HeldItem(string Id, string Name, int Quantity);
+
+/// <summary>Bonfire burning state and when it runs out, or null when not read.</summary>
+public sealed record BonfireInfo(bool Burning, DateTimeOffset? RunsOutAt)
+{
+    [JsonIgnore]
+    public bool Paused { get; init; }
+}
 
 /// <summary>
 /// Times of the newest stop-related log entries and whether bank-full stops the action.
@@ -20,7 +30,8 @@ public sealed record StoppedInfo(DateTimeOffset? ReasonAt, DateTimeOffset? BankL
 /// Skills and Supplies are null when the entity has no tracker and empty when there is nothing to show.
 /// </summary>
 public sealed record ActionInfo(
-    string SkillId, string Target, IReadOnlyList<SkillInfo>? Skills = null, IReadOnlyList<UsedSupply>? Supplies = null);
+    string SkillId, string Target, IReadOnlyList<SkillInfo>? Skills = null, IReadOnlyList<UsedSupply>? Supplies = null,
+    HeldItem? Food = null, HeldItem? Bait = null);
 
 /// <summary>
 /// One skill tracked by the active action. Name is translated and only for showing.
@@ -50,13 +61,27 @@ public sealed record SpellInfo(string Id, IReadOnlyList<RuneSupply> Runes, strin
 /// </summary>
 public sealed record CombatInfo(double Hp, double MaxHp, Supply? Food, Supply? Ammo, SpellInfo? Spell);
 
+public sealed record FarmFailure(string What, string Id, string Name);
+
+public sealed record MillInfo(bool Active, bool CanRun, string Name)
+{
+    [JsonIgnore]
+    public string? RecipeId { get; init; }
+}
+
 /// <summary>
 /// AutomationItems lists each farming automation item in use, or null when not read.
 /// RunsOutAt is null when an item ran out and dropped out of the game's estimate while plots remain empty.
 /// </summary>
 public sealed record FarmingInfo(
     int Ready, int Growing, int GivingBonus, int Empty, DateTimeOffset? NextReadyAt,
-    IReadOnlyList<Supply>? AutomationItems = null);
+    IReadOnlyList<Supply>? AutomationItems = null,
+    IReadOnlyList<FarmFailure>? Failing = null,
+    MillInfo? Mill = null)
+{
+    [JsonIgnore]
+    public bool MillRead { get; init; } = true;
+}
 public sealed record RanchingNeeds(
     int Pets, int Repairs, int? LowestMaintenance, int Hungry, int Unhappy, int Unsatisfied);
 

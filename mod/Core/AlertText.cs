@@ -326,12 +326,89 @@ public static class AlertText
 
     public static (string Title, string? Body) Death(string? enemy, MelvorLink.Core.Death death)
     {
-        string cleanEnemy = Clean(enemy);
-        string title = Title(cleanEnemy.Length > 0 ? $"💀 You died to {cleanEnemy}" : "💀 You died in a fight");
+        string title = death.Place switch
+        {
+            DeathPlace.Thieving => "💀 You died while thieving",
+            DeathPlace.Agility => "💀 You died on an agility course",
+            _ => Title(Clean(enemy) is { Length: > 0 } cleanEnemy
+                ? $"💀 You died to {cleanEnemy}"
+                : "💀 You died in a fight"),
+        };
         string line = death.ItemId != null && death.Quantity != null
             ? $"Lost: {Number(death.Quantity.Value)} {Name(death.ItemName, death.ItemId)}."
             : "Lost: nothing.";
         return (title, Body([line], death.Character, action: null));
+    }
+
+    public static (string Title, string? Body) ActivityFoodOut(string character, ActionInfo? action) =>
+        ("🛑 No food left", Body([], character, action));
+
+    public static (string Title, string? Body) BaitOut(
+        string? itemName, string? itemId, string character, ActionInfo? action) =>
+        (Title($"🪱 {Name(itemName, itemId)} has run out"), Body([], character, action));
+
+    public static (string Title, string? Body) BonfireOpen(
+        DateTimeOffset runsOutAt, DateTimeOffset at, string character, ActionInfo? action)
+    {
+        TimeSpan left = runsOutAt >= at ? runsOutAt - at : TimeSpan.Zero;
+        string text = Left(left);
+        string cap = char.ToUpperInvariant(text[0]) + text[1..];
+        string line = left < TimeSpan.FromHours(24)
+            ? $"{cap} left ({Clock(runsOutAt, at.Offset)})."
+            : $"{cap} left.";
+        return ("🔥 The bonfire is nearly out", Body([line], character, action));
+    }
+
+    public static (string Title, string? Body) BonfireFuelAgain(string character, ActionInfo? action) =>
+        ("✅ The bonfire has fuel again", Body([], character, action));
+
+    public static (string Title, string? Body) BonfirePaused(string character, ActionInfo? action) =>
+        ("✅ The bonfire is paused", Body([], character, action));
+
+    public static (string Title, string? Body) BonfireOut(string character, ActionInfo? action) =>
+        ("🔥 The bonfire has gone out", Body([], character, action));
+
+    public static (string Title, string? Body) FarmFailingOpen(
+        IReadOnlyList<FarmFailure> failing, string character, ActionInfo? action)
+    {
+        var lines = new List<string>(failing.Count);
+        foreach (FarmFailure item in failing)
+        {
+            string name = Name(item.Name, item.Id);
+            string line = item.What switch
+            {
+                "plant" => $"{name}: not enough to plant it",
+                "harvest" => $"{name}: no room in the bank to harvest it",
+                "compost" => $"{name}: none left",
+                _ => $"{name}: failed",
+            };
+            lines.Add(line);
+        }
+        return ("🌱 Automatic farming failed", Body(lines, character, action));
+    }
+
+    public static (string Title, string? Body) FarmFailingResolved(string character, ActionInfo? action) =>
+        ("✅ Automatic farming is fine again", Body([], character, action));
+
+    public static (string Title, string? Body) MillStopped(string character, ActionInfo? action) =>
+        ("⚙️ The grain mill is out of resources", Body([], character, action));
+
+    public static (string Title, string? Body) MillRunningAgain(string character, ActionInfo? action) =>
+        ("✅ The grain mill is running again", Body([], character, action));
+
+    public static (string Title, string? Body) MillCanRunAgain(string character, ActionInfo? action) =>
+        ("✅ The grain mill can run again", Body([], character, action));
+
+    public static (string Title, string? Body) MillRecipeChanged(string character, ActionInfo? action) =>
+        ("✅ The grain mill's recipe has changed", Body([], character, action));
+
+    public static (string Title, string? Body) SlayerDone(SlayerTask task, ActionInfo? action)
+    {
+        string title = Title($"✅ Slayer task done: {Number(task.Length)} {Name(task.EnemyName, task.EnemyId)}");
+        IReadOnlyList<string> lines = task.NextId != null && task.NextLength is { } nextLen
+            ? [$"New task: {Number(nextLen)} {Name(task.NextName, task.NextId)}."]
+            : [];
+        return (title, Body(lines, task.Character, action));
     }
 
     public static (string Title, string? Body) HasRunOut(
