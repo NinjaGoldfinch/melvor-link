@@ -350,7 +350,7 @@ async fn without_the_token_nothing_changes() {
         }
         over(&mut intruder).await;
     }
-    assert_eq!(rig.titles(), ["Melvor Idle 2 is running again"]);
+    assert_eq!(rig.titles(), ["\u{1f3ae} Melvor Idle 2 is running again"]);
     assert_eq!(rig.bridge.snapshot("owner").unwrap().data, kept);
 
     send(&mut mod_, food("a:food:1")).await;
@@ -358,7 +358,7 @@ async fn without_the_token_nothing_changes() {
     assert_eq!(rig.posts().len(), 2);
     stay(&mut mod_, 220).await;
     let gone = rig.times()[2] - started;
-    assert_eq!(rig.titles()[2], "Melvor Idle 2 has stopped");
+    assert_eq!(rig.titles()[2], "\u{1f4a4} Melvor Idle 2 has stopped");
     assert!((299..=301).contains(&gone.as_secs()), "{gone:?}");
 
     // Nor does it put off the time without a connection.
@@ -369,7 +369,7 @@ async fn without_the_token_nothing_changes() {
     send(&mut intruder, hello(WRONG_TOKEN)).await;
     over(&mut intruder).await;
     sleep(Duration::from_secs(150)).await;
-    assert_eq!(rig.titles()[3], "The game is gone");
+    assert_eq!(rig.titles()[3], "\u{1f4a4} The game is gone");
     assert!((299..=302).contains(&(rig.times()[3] - dropped).as_secs()));
 }
 
@@ -704,6 +704,23 @@ async fn a_failed_post_is_tried_again_with_the_same_id() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_body_reaches_the_hub_and_not_the_log() {
+    let rig = Rig::new();
+    let mut mod_ = rig.connect().await;
+    let mut data = alert("a:food:1", "food", "open");
+    data["body"] = json!("made-up-body-marker");
+    send(&mut mod_, event(data)).await;
+    stay(&mut mod_, 1300).await;
+    let posts = rig.posts();
+    assert_eq!(posts.len(), 2);
+    for post in posts {
+        assert_eq!(post["body"], "made-up-body-marker");
+        assert_eq!(post["fields"], json!({}));
+    }
+    assert_eq!(rig.count("made-up-body-marker"), 0);
+}
+
+#[tokio::test(start_paused = true)]
 async fn a_thirty_second_check_after_reconnecting() {
     let rig = Rig::new();
     let mut first = rig.connect().await;
@@ -715,7 +732,7 @@ async fn a_thirty_second_check_after_reconnecting() {
     send(&mut second, food("a:food:1")).await;
     stay(&mut second, 60).await;
     assert_eq!(rig.posts().len(), 3);
-    assert_eq!(rig.titles()[2], "No longer reported");
+    assert_eq!(rig.titles()[2], "\u{2705} No longer reported");
     assert!(
         rig.posts()[2]["dedupe_key"]
             .as_str()

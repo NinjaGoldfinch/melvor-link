@@ -3,7 +3,7 @@
 //!
 //! `now` is the time since the bridge started, by its own clock. The PC's times are never compared with it.
 
-use crate::event::{GAME_EXPIRES_IN_SECONDS, GAME_KEY, HubEvent, MAX_TEXT, SERVICE};
+use crate::event::{GAME_EXPIRES_IN_SECONDS, GAME_KEY, HubEvent, SERVICE};
 use crate::status::{self, LastActive};
 use serde_json::{Map, Value};
 use std::collections::{HashSet, VecDeque};
@@ -34,7 +34,7 @@ struct Open {
     /// The mod's id, also when the event went out with one of the bridge's.
     id: String,
     key: String,
-    /// Apart from the event's fields, for the bridge's own "resolved".
+    /// From the mod's fields, which an event with a `body` goes out without. For the bridge's own "resolved".
     character: Option<String>,
     /// As it was last passed on for the mod.
     event: HubEvent,
@@ -247,15 +247,26 @@ impl State {
         now: Duration,
         data: Value,
     ) -> Option<Vec<HubEvent>> {
+        // Before the snapshot takes its place: how long the game was away counts from it.
+        let before = self.latest.fresh_at();
         let fresh = self.latest.on_snapshot(connection, now, data)?;
         if !fresh || self.game == Game::Running {
             return Some(Vec::new());
         }
         self.game = Game::Running;
+        let away = before.map(|at| {
+            let away = status::time_away(now.saturating_sub(at));
+            format!("Away for {away}.")
+        });
+        let body = own_body(
+            away,
+            self.latest.last().and_then(|l| l.character.as_deref()),
+        );
         Some(vec![self.game_event(
             now,
             "resolved",
-            "Melvor Idle 2 is running again",
+            "\u{1f3ae} Melvor Idle 2 is running again",
+            body,
         )])
     }
 
@@ -290,7 +301,7 @@ impl State {
                 self.open.push(Open {
                     id: mod_id,
                     key: key.clone(),
-                    character: character(event.fields.get("character")),
+                    character: data.get("fields").and_then(status::character),
                     event: event.clone(),
                     passed_on: now,
                 });
@@ -310,7 +321,13 @@ impl State {
                 .is_some_and(|at| now.saturating_sub(at) >= self.gone_after)
         {
             self.game = Game::Gone;
-            events.push(self.game_event(now, "open", "Melvor Idle 2 has stopped"));
+            let last = self.latest.last();
+            let activity = last
+                .and_then(|last| last.activity.as_ref())
+                .map(|activity| format!("Last activity: {activity}"));
+            let body = own_body(activity, last.and_then(|last| last.character.as_deref()));
+            let title = "\u{1f4a4} Melvor Idle 2 has stopped";
+            events.push(self.game_event(now, "open", title, body));
         }
 
         if self
@@ -318,7 +335,7 @@ impl State {
             .is_some_and(|at| now.saturating_sub(at) >= self.gone_after)
         {
             for open in std::mem::take(&mut self.open) {
-                events.push(self.resolve(open, now, "The game is gone"));
+                events.push(self.resolve(open, now, "\u{1f4a4} The game is gone"));
             }
         }
 
@@ -339,7 +356,7 @@ impl State {
             self.open = kept;
             let ended: Vec<Open> = ended;
             for open in ended {
-                events.push(self.resolve(open, now, "No longer reported"));
+                events.push(self.resolve(open, now, "\u{2705} No longer reported"));
             }
         }
         events
@@ -369,22 +386,18 @@ impl State {
             (&open.event.kind, &open.event.severity, &open.key),
             "resolved",
             title,
-            open.character,
+            own_body(None, open.character.as_deref()),
         )
     }
 
-    fn game_event(&mut self, now: Duration, state: &str, title: &str) -> HubEvent {
-        let character = self
-            .latest
-            .snapshot()
-            .and_then(|(data, _)| character(data.get("character")));
-        self.own_event(
-            now,
-            ("game.gone", "info", GAME_KEY),
-            state,
-            title,
-            character,
-        )
+    fn game_event(
+        &mut self,
+        now: Duration,
+        state: &str,
+        title: &str,
+        body: Option<String>,
+    ) -> HubEvent {
+        self.own_event(now, ("game.gone", "info", GAME_KEY), state, title, body)
     }
 
     fn own_event(
@@ -393,12 +406,8 @@ impl State {
         (kind, severity, key): (&str, &str, &str),
         state: &str,
         title: &str,
-        character: Option<String>,
+        body: Option<String>,
     ) -> HubEvent {
-        let mut fields = Map::new();
-        if let Some(character) = character {
-            fields.insert("character".into(), character.into());
-        }
         // Empty after the year 9999, which `main` refuses at the start.
         let occurred_at = status::wall_clock(self.started, now).unwrap_or_default();
         HubEvent {
@@ -410,7 +419,8 @@ impl State {
             state: Some(state.into()),
             dedupe_key: Some(key.into()),
             title: title.into(),
-            fields,
+            body,
+            fields: Map::new(),
             occurred_at,
             // Only `game.gone` is ever opened here.
             expires_in_seconds: (state == "open").then_some(GAME_EXPIRES_IN_SECONDS),
@@ -431,9 +441,9 @@ impl State {
     }
 }
 
-fn character(value: Option<&Value>) -> Option<String> {
-    value?
-        .as_str()
-        .filter(|name| name.chars().count() <= MAX_TEXT)
-        .map(str::to_owned)
+/// The body of one of the bridge's own events: a line and the character, of those that are known, with an
+/// empty line between them.
+fn own_body(line: Option<String>, character: Option<&str>) -> Option<String> {
+    let parts: Vec<&str> = [line.as_deref(), character].into_iter().flatten().collect();
+    (!parts.is_empty()).then(|| parts.join("\n\n"))
 }

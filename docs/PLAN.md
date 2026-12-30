@@ -16,6 +16,7 @@ Statuses are as in docs/DESIGN.md. The numbers in task 1 are **Proposed**: they 
 - [x] Open alerts expire at the hub after 2 hours and the bridge renews them, so that a restart leaves none behind
 - [x] The mods' reconnects are spread over 4 to 8 seconds, and the log says when the bridge restarts
 - [x] The mod has a release zip of its own, from `mod-v*` tags, with its own changelog and an announcement in Discord
+- [x] The bridge passes an alert's `body` on to `ninja-notify`, words its own alerts, and `/status` has the next level first and lines for actions or kills and gold an hour
 
 ## 1. Mod: alerts
 

@@ -1,7 +1,7 @@
 mod common;
 
 use common::{alert, example, has_null};
-use melvor_bridge::event::{HubEvent, loggable_kind};
+use melvor_bridge::event::{HubEvent, MAX_BODY, loggable_kind};
 use serde_json::{Value, json};
 
 fn built(data: &Value) -> Value {
@@ -46,7 +46,7 @@ fn every_example_comes_out_without_a_null() {
         }
         seen += 1;
     }
-    assert_eq!(seen, 5);
+    assert_eq!(seen, 7);
 }
 
 #[test]
@@ -155,7 +155,7 @@ fn supply_that_is_low_and_resolved() {
 #[test]
 fn an_open_one_with_a_key_expires_and_other_keys_are_not_copied() {
     let mut data = alert("a:food:1", "food", "open");
-    for key in ["body", "quote", "url", "needs_action"] {
+    for key in ["quote", "url", "needs_action"] {
         data[key] = json!("x");
     }
     data["expires_in_seconds"] = json!(1);
@@ -169,6 +169,109 @@ fn an_open_one_with_a_key_expires_and_other_keys_are_not_copied() {
 
     data["dedupe_key"] = Value::Null;
     assert!(built(&data).get("expires_in_seconds").is_none());
+}
+
+/// The alert with this `body`.
+fn with_body(body: Value) -> Value {
+    let mut data = alert("a:food:1", "food", "open");
+    data["body"] = body;
+    data
+}
+
+#[test]
+fn a_good_body_is_passed_on_and_the_fields_go_out_empty() {
+    assert_eq!(MAX_BODY, 600);
+    let lines = "\u{1f356} Example Food: 18 left\n\nRuns out soon. *not escaped* \u{1f480}";
+    for body in ["a".repeat(600), "\u{1f356}".repeat(600), lines.to_owned()] {
+        let event = built(&with_body(json!(body)));
+        assert_eq!(event["body"], body);
+        assert_eq!(event["fields"], json!({}));
+        assert_eq!(event["title"], "Low food: 18 left");
+        assert_eq!(event.as_object().unwrap().len(), 12);
+    }
+}
+
+#[test]
+fn a_body_that_cannot_be_used_leaves_out_only_itself() {
+    let without = built(&alert("a:food:1", "food", "open"));
+    for body in [
+        json!("a".repeat(601)),
+        json!("\u{1f356}".repeat(601)),
+        json!(""),
+        json!(" \n\t "),
+        Value::Null,
+        json!(7),
+        json!(["a"]),
+        json!({ "a": "b" }),
+    ] {
+        assert_eq!(built(&with_body(body.clone())), without, "{body}");
+    }
+}
+
+#[test]
+fn an_event_without_a_body_is_as_before_byte_for_byte() {
+    let event = HubEvent::from_mod(&alert("a:food:1", "food", "open")).unwrap();
+    assert_eq!(
+        serde_json::to_string(&event).unwrap(),
+        concat!(
+            r#"{"v":1,"id":"a:food:1","service":"melvor-idle-2","kind":"combat.food_low","#,
+            r#""severity":"warn","state":"open","#,
+            r#""dedupe_key":"melvor-idle-2:ExampleCharacter:food","title":"Low food: 18 left","#,
+            r#""fields":{"character":"ExampleCharacter","item_id":"MelvorBase:ExampleFood"},"#,
+            r#""occurred_at":"2026-12-29T06:30:00+13:00","expires_in_seconds":7200}"#,
+        )
+    );
+}
+
+/// A control character takes six bytes as JSON.
+#[test]
+fn a_body_that_would_make_the_event_too_large_is_left_out() {
+    let mut data = with_body(json!(format!("a{}", "\u{1}".repeat(599))));
+    data["title"] = json!("a".repeat(600));
+    let event = built(&data);
+    assert!(event.get("body").is_none());
+    assert_eq!(event["fields"]["character"], "ExampleCharacter");
+}
+
+#[test]
+fn the_examples_with_a_body() {
+    for (name, id, severity, state, title, body) in [
+        (
+            "food-low-text-event.json",
+            "a1b2:food:7",
+            "warn",
+            "open",
+            "Low food: 18 left",
+            "\u{1f356} Example Food: 18 left\nRuns out in 25 minutes.\n\nExampleCharacter",
+        ),
+        (
+            "food-resolved-text-event.json",
+            "a1b2:food:8",
+            "error",
+            "resolved",
+            "Food is no longer low",
+            "Example Food: 500 left\n\nExampleCharacter",
+        ),
+    ] {
+        let data = &example(name)["data"];
+        let mut expected = json!({
+            "v": 1,
+            "id": id,
+            "service": "melvor-idle-2",
+            "kind": "combat.food_low",
+            "severity": severity,
+            "state": state,
+            "dedupe_key": "melvor-idle-2:ExampleCharacter:food",
+            "title": title,
+            "body": body,
+            "fields": {},
+            "occurred_at": data["occurred_at"],
+        });
+        if state == "open" {
+            expected["expires_in_seconds"] = json!(7200);
+        }
+        assert_eq!(built(data), expected, "{name}");
+    }
 }
 
 #[test]

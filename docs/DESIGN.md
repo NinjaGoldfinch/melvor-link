@@ -14,6 +14,8 @@ Statuses: **Agreed** (the owner said so), **Proposed** (recommended, not confirm
 
 `contract/examples` is the reference. One envelope: `v`, `type`, `id`. The `data` of an `event` is a `ninja-contract` v1 event. Send `state: "resolved"` with the same `dedupe_key` when a problem ends.
 
+The `data` of an alert can hold `body`, a short text that the bridge passes on ([What it sends to the hub](#what-it-sends-to-the-hub)). The mod does not send `body`, `action.actions_per_hour` or `action.gold_per_hour` yet. `food-low-text-event.json` and `food-resolved-text-event.json` are the two food alerts with a `body`, with made-up names, for the bridge's tests. They are apart from `food-low-event.json` and `food-resolved-event.json` because the mod's tests compare those with what it sends today.
+
 Each periodic alert speaks once when it opens (`state: "open"`) and once when it resolves (`state: "resolved"`). It speaks once more (`state: "open"`, same `dedupe_key`) if it gets worse; this one extra message is intended. Getting better without resolving sends nothing and keeps the worse severity until it resolves (which sends that severity). A death emits one `error` event with `state: null` and `dedupe_key: null` and clears the idle tracker's seen-action flag so no idle alert follows until another action starts and stops.
 
 Resolving with an unknown time: when food, ammo or runes are open and `runs_out_at` is null, food and ammo resolve only when more than 15 remain and either the quantity is higher than when the alert was last sent or the item is another one. Runes resolve when no known `runs_out_at` is within 45 minutes, the scarcest rune has more than 10 casts, and the rune named in the last sent alert has a higher quantity or is no longer in the spell.
@@ -153,7 +155,7 @@ What is said below under "What it sends to the hub" and "The same alert, and a g
 
 ### Connections
 
-- The WebSocket is at `/`. `GET /healthz` answers JSON, `{"ok":true,"version":"0.3.1"}`, with the bridge's version. With the Discord settings there is also `POST /discord` ([Status in Discord](#status-in-discord)), the only thing over HTTP that shows anything of a snapshot, and only in an answer to a request that Discord signed. There is no other route.
+- The WebSocket is at `/`. `GET /healthz` answers JSON, `{"ok":true,"version":"0.4.0"}`, with the bridge's version. With the Discord settings there is also `POST /discord` ([Status in Discord](#status-in-discord)), the only thing over HTTP that shows anything of a snapshot, and only in an answer to a request that Discord signed. There is no other route.
 - An `Origin` header gets 403. 16 connections may be without a good `hello`; the next gets 503.
 - The HTTP part has 10 seconds, at most 16 KB of headers and no keep-alive, and at most 64 connections are in it. More wait in the system's queue.
 - The `hello` (`v` 1, text, at most 4 KB) must come within 10 seconds of the upgrade. Anything else, or too slow, is closed with 1002; a wrong token with 1008; a replaced mod of the same player with 1000; a player with too many connections with 1013; a stopping bridge with 1001. After a close the bridge reads and drops for at most 5 seconds.
@@ -190,7 +192,9 @@ The route takes none of the 16 places for a `hello` and changes nothing. Nothing
 NinjaGoldfinch                                    author
 🏹 Hunting: Wild Wolf                             title
 **Level 81** ▰▰▰▰▰▰▰▱▱▱ 75%                        description
-25,455 XP an hour, level 82 <t:…:R>
+Level 82 <t:…:R>. 25,455 XP an hour
+🔁 312 actions an hour
+🪙 14,250 gold an hour
 
 🪤 Reinforced Snare: 637 left, runs out <t:…:R>
 🌱 Farm: 17 growing, 9 empty, next ready <t:…:R>
@@ -200,11 +204,13 @@ NinjaGoldfinch                                    author
 ```
 ⚔️ Fighting: Black Knight                         title
 ❤️ Health: 310 of 420                             description
+☠️ 48 kills an hour
+🪙 -1,200 gold an hour
 
 **Magic 72** ▰▰▰▰▱▱▱▱▱▱ 41%
-18,200 XP an hour, level 73 <t:…:R>
+Level 73 <t:…:R>. 18,200 XP an hour
 **Hitpoints 70** ▰▰▰▰▰▰▱▱▱▱ 66%
-6,060 XP an hour, level 71 <t:…:R>
+Level 71 <t:…:R>. 6,060 XP an hour
 
 **Runs out first**
 ⚠️ Fire Rune: 1,150 left, <t:…:R>
@@ -216,10 +222,11 @@ NinjaGoldfinch                                    author
 🎒 Bank: 221 of 2,305
 ```
 
-- `author.name` is the character. `footer.text` is `Last update from the game`, and `timestamp` is the wall-clock time of the last fresh snapshot (the start's plus the bridge's clock), which Discord shows in the reader's time zone. Both are left out when there was none, or when the time is past the year 9999.
+- `author.name` is the character. `footer.text` is `Last updated` (**Agreed**, the owner, 2026-12-31), and `timestamp` is the wall-clock time of the last fresh snapshot (the start's plus the bridge's clock), which Discord shows in the reader's time zone. Both are left out when there was none, or when the time is past the year 9999.
 - Title: an emoji, the skill, a colon and the target. The skill is the `name` of the entry in `action.skills` whose `id` is `action.skill_id`, else the id's part after the colon; `MelvorBase:Combat` is always `Fighting`. Without a target only the skill, without a skill only the target. With `action` null: `⏸️ Nothing is running`.
 - The emoji is found by `skill_id`, all with the prefix `MelvorBase:`: Combat ⚔️, Hunting 🏹, Woodcutting 🪓, Fishing 🎣, Firemaking 🔥, Cooking 🍳, Mining ⛏️, Smithing 🔨, Thieving 🦹, Fletching 🪶, Crafting 🧵, Runecrafting 🔮, Herblore 🧪, Agility 🏃, Astrology ✨, Beastcrafting 🐾. Any other gets 🎮. The ids other than `MelvorBase:Combat`, and a currency in a fight being Prayer Points (🙏), come from the owner's task text and were neither read in the game's code nor seen in the game.
-- Skills: at most 10, in the order given, then how many more. With one skill in the list and its id equal to `skill_id`, the line starts `**Level 81**`, else `**<name> <level>**`. The bar has 10 cells, as many full as there are whole tens in the percent, which is rounded down. The second line has the rate and when the next level comes, and is left out when it has neither. At the level cap there is no bar and no next level.
+- Skills: at most 10, in the order given, then how many more. With one skill in the list and its id equal to `skill_id`, the line starts `**Level 81**`, else `**<name> <level>**`. The bar has 10 cells, as many full as there are whole tens in the percent, which is rounded down. **Agreed** (the owner, 2026-12-31): the second line has when the next level comes and then the rate, `Level 82 <t:…:R>. 20,971 XP an hour`. With only one of the two it has only that one, without the full stop, and it is left out when it has neither. At the level cap there is no bar and no next level, only the rate.
+- **Agreed** (the owner, 2026-12-31): `🔁 312 actions an hour` from `action.actions_per_hour` and below it `🪙 14,250 gold an hour` from `action.gold_per_hour`, both whole numbers or null. Outside a fight they come directly below the skills. In a fight (`combat` is an object) the first says `☠️ 48 kills an hour` (the skull with U+FE0F) and they come directly below the health line. One is `1 action an hour` or `1 kill an hour`. Gold can be below 0: `🪙 -1,200 gold an hour`. A value that is null, missing, 0 or no whole number has no line, and neither has a number of actions below 0 or a number over the limit below, for gold with either sign.
 - Supplies: `action.supplies`, and in a fight (`combat` is not null) food, ammo and every rune of the spell. Soonest first, those without a time last and shown without one. An id is shown once, at its soonest. At most 6, then `and N more`. The heading `**Runs out first**` stands only in a fight, and outside one the lines say `runs out`. A supply shows its `name`, else the id's part after the colon.
 - A supply's emoji: food 🍖, ammo 🏹, runes 🔮; from `action.supplies` 🪤 while hunting (every entry), 🙏 for a currency in a fight, 🪙 for another currency, 📦 for the rest. ⚠️ takes its place when none is left or it runs out within 30 minutes of the bridge's clock. That compares the PC's time with the server's.
 - Farm: `ready` in bold, `growing` and `empty`, each only when above 0, then the next ready one; no line when there is nothing to say. A plot giving its bonus is in none of them. Ranching: `🐄 Ranch: needs attention`, only then. Bank: used of the maximum, with ⚠️ in place of 🎒 when 5 or fewer slots are free.
@@ -233,7 +240,7 @@ No news and a closed game:
 - No connection, and the last snapshot null or no fresh one for over 2 minutes: the title `💤 The game is closed`, then `Last seen <t:…:R>` and `Last activity: Hunting, Wild Wolf, level 81`. The 2 minutes count from the last fresh snapshot, and are there because the mod pauses up to 60 seconds between attempts. The bridge cannot tell a closed game from a PC without internet.
 - Connected and the snapshot null: the title `💤 No character is open`, with the same two lines.
 - Nothing since the bridge started: "Nothing has come from the game since the bridge started.", with no author, title or footer.
-- For these each player's newest state keeps, from the last snapshot that was not null, only when a fresh one came, the character, and the skill, target and level as they are shown (or `nothing running`), cleaned and cut before they are kept. A null snapshot does not remove them. The level is that of the entry whose id is `skill_id`, and is left out without one. It stays in memory, and a player's is never shown to another.
+- For these each player's newest state keeps, from the last snapshot that was not null, only when a fresh one came, the character, and the skill, target and level as they are shown (or `nothing running`), cleaned and cut before they are kept. They are kept without backslashes, because the bridge's own events use them too ([The same alert, and a game that goes](#the-same-alert-and-a-game-that-goes)), and `/status` escapes the activity when it shows it. A null snapshot does not remove them. The level is that of the entry whose id is `skill_id`, and is left out without one. It stays in memory, and a player's is never shown to another.
 
 Rules:
 
@@ -241,7 +248,7 @@ Rules:
 - Age is by the bridge's clock, since the last fresh snapshot arrived, so the old one a mod sends again after reconnecting does not start it again.
 - Ids are compared and, where shown, shown without the part up to the colon.
 - Text of the snapshot is untrusted. Line breaks, control characters and the characters that turn the direction of text are taken out, and it is cut to 50 characters. Every ASCII punctuation character but the apostrophe and the comma gets a backslash, except in `author.name`.
-- A value that is missing, of the wrong type, below 0 or over 999,999,999,999,999 leaves out its part, and so does a next level that would pass that limit. It can never cause a panic.
+- A value that is missing, of the wrong type, below 0 (gold an hour aside) or over 999,999,999,999,999 leaves out its part, and so does a next level that would pass that limit. It can never cause a panic.
 - The description is at most 4,096 UTF-16 units, with whole lines left out from the end.
 
 Read in discord/discord-api-docs on 2026-12-31: an embed takes 256 characters in `title`, 4,096 in `description`, 2,048 in `footer.text`, 256 in `author.name` and 6,000 in all of them together; leading and trailing whitespace is trimmed and not counted; `timestamp` is an ISO 8601 time.
@@ -250,7 +257,9 @@ Assumed, not read: which unit a "character" of those limits is (the bridge count
 
 ### What it sends to the hub
 
-For each alert it builds a new event with `v`, `id`, `service`, `kind`, `severity`, `state`, `dedupe_key`, `title`, `fields` and `occurred_at`, leaving nulls out. An open one with a `dedupe_key` gets `expires_in_seconds` 7200 ([Renewing open alerts](#renewing-open-alerts)); `game.gone` gets 604800. An alert is dropped when the event made from it has more than 25 entries in `fields` or takes more than 4096 bytes as JSON, when a required key is missing or of the wrong type, `service` is not `melvor-idle-2`, `id` or `dedupe_key` is over 200 characters, `dedupe_key` does not start with `melvor-idle-2:` or is `melvor-idle-2:game`, or `fields` holds a list or an object.
+For each alert it builds a new event with `v`, `id`, `service`, `kind`, `severity`, `state`, `dedupe_key`, `title`, `body`, `fields` and `occurred_at`, leaving nulls out. An open one with a `dedupe_key` gets `expires_in_seconds` 7200 ([Renewing open alerts](#renewing-open-alerts)); `game.gone` gets 604800. An alert is dropped when the event made from it has more than 25 entries in `fields` or takes more than 4096 bytes as JSON, when a required key is missing or of the wrong type, `service` is not `melvor-idle-2`, `id` or `dedupe_key` is over 200 characters, `dedupe_key` does not start with `melvor-idle-2:` or is `melvor-idle-2:game`, or `fields` holds a list or an object.
+
+`body` is copied, unchanged, when it is a string that is not blank and has at most 600 characters. Anything else leaves out only the `body`. An event with a `body` goes out with empty `fields`, because the text already says it all; one without goes out with its `fields`. A renewal has the same `body`. The limits of 25 entries and 4096 bytes count the event with its `fields` and without the `body`, so a `body` never loses an alert. When the event with its `body` would take more than 4096 bytes, which JSON escapes can cause, it goes out without the `body` and with its `fields`. No log line shows a `body`.
 
 - One event at a time, in order. 256 may wait; a newer one with the same `dedupe_key` replaces a waiting one, and past 256 the oldest is dropped.
 - Each attempt has a connection of its own, follows no redirect and uses no proxy. Only the status and `Retry-After` of the answer are read. The limit was to be 4 KB of the answer, but the smallest read buffer of hyper is 8 KB, so up to that can reach memory.
@@ -261,7 +270,9 @@ Read in `ninja-notify`'s code (commit 5bbcad2), not assumed:
 
 - It refuses null in `state`, `dedupe_key` and the values of `fields`. It answers 202 with `duplicate` true for a `service` and `id` it has, and drops that event whole.
 - It takes `occurred_at` as `2026-12-29T01:25:00.000Z`, and an empty `fields`.
-- `id`, `title` and `dedupe_key` are 1 to 200 characters; `kind` at most 100; at most 25 fields, each a string, a number or a boolean; a field whose name ends in `_at` holds an RFC 3339 time. It ignores top-level keys it does not know, so copying only the listed keys is what keeps `body`, `quote`, `url` and `needs_action` out.
+- `id`, `title` and `dedupe_key` are 1 to 200 characters; `kind` at most 100; at most 25 fields, each a string, a number or a boolean; a field whose name ends in `_at` holds an RFC 3339 time. It ignores top-level keys it does not know. Copying only the listed keys keeps `quote`, `url` and `needs_action` out.
+- `body` is optional, a string of at most 4,000 characters. Discord shows it as the message's text, above the `fields`. ntfy shows it as the message; without it the phone gets only `<service> · <kind>`. `fields` never reach the phone.
+- For Discord the hub itself escapes everything in `title` and `body` that could be formatting, a link, a mention or a time, and keeps line breaks. So the bridge puts no backslash and no `<t:...>` in them.
 - It checks in this order: size (413), token (401), rate (429), contract (400), service (403). The rate is a burst of 120, then 2 a second.
 - An incident is one `service` and `dedupe_key`. An id it has seen changes nothing, not even the expiry. A `resolved` with nothing open is stored; it pushes nothing to ntfy or to a Discord route of mode `incident` or `ticket`, but a route of mode `post` posts it.
 - An open event with a new id and the `dedupe_key` of an open incident moves the expiry. It posts and pushes nothing where that incident already has its message, on an ntfy route or a Discord route of mode `incident` or `ticket`. An open event whose incident has expired or was resolved opens a new incident, with a new message.
@@ -303,9 +314,18 @@ Read in `ninja-notify`'s code (commit 5bbcad2: `incidents.rs`, `outbox.rs`, `con
 - The last 1024 ids from the mod are remembered, and those of the open alerts (at most 256); none is passed on twice. A `resolved` never seen open is passed on.
 - The ids the bridge makes are `bridge-<start in ms>:<number>`.
 - A snapshot is fresh when its `taken_at` differs from the one before. Times are the bridge's clock.
-- `game.gone` (`info`, key `melvor-idle-2:game`, the character) opens when the last snapshot was not null and no fresh one has come for the set time. The next fresh or null snapshot resolves it, and the first snapshot after a start sends that `resolved` too. Only a snapshot resolves it.
-- After the set time with no connection, each open alert is resolved with the title "The game is gone". 30 seconds after a `hello`, each alert that was open before and was not sent again is resolved with "No longer reported". An alert the bridge resolved and the mod then sends again goes out open with a new id.
-- The events the bridge makes hold the character in `fields`, or nothing when it is not known or over 200 characters.
+- `game.gone` (`info`, key `melvor-idle-2:game`) opens when the last snapshot was not null and no fresh one has come for the set time. The next fresh or null snapshot resolves it, and the first snapshot after a start sends that `resolved` too. Only a snapshot resolves it.
+- After the set time with no connection, each open alert is resolved with the title "💤 The game is gone". 30 seconds after a `hello`, each alert that was open before and was not sent again is resolved with "✅ No longer reported". An alert the bridge resolved and the mod then sends again goes out open with a new id.
+- The events the bridge makes have empty `fields` and these titles and texts:
+
+| Event | Title | `body` |
+|---|---|---|
+| `game.gone` opens | `💤 Melvor Idle 2 has stopped` | `Last activity: Hunting, Wild Wolf, level 81`, an empty line and the character |
+| `game.gone` resolves | `🎮 Melvor Idle 2 is running again` | `Away for 1 hour 20 minutes.`, an empty line and the character |
+| Resolved as the game went | `💤 The game is gone` | the character |
+| Resolved as not sent again | `✅ No longer reported` | the character |
+
+- What is not known leaves out its line, and an event without any line has no `body`. The character and the activity are cleaned and cut as for `/status`, so a name is at most 50 characters on one line, without backslashes. The character of an open alert is the one in the mod's `fields`, also when those do not go out. `Away for` counts from the last fresh snapshot before the gap, has at most two neighbouring units (days, hours and minutes, rounded down) and is left out when that snapshot is not known, as after a start.
 
 ### Accepted limits
 
