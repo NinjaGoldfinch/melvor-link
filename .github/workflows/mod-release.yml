@@ -158,7 +158,6 @@ jobs:
           WEBHOOK: ${{ secrets.DISCORD_ANNOUNCE_WEBHOOK }}
           REPO: ${{ github.repository }}
           SERVER: ${{ github.server_url }}
-          PRIVATE: ${{ github.event.repository.private }}
           TAG: ${{ github.ref_name }}
           NOTES_SHA256: ${{ needs.build.outputs.notes_sha256 }}
         run: |
@@ -178,10 +177,9 @@ jobs:
           sum=$(sha256sum notes.md)
           [[ $NOTES_SHA256 =~ ^[0-9a-f]{64}$ && ${sum%% *} == "$NOTES_SHA256" ]] \
             || { echo "::error::the notes do not match the digest that build gave"; exit 1; }
-          # The title links to the release only when anyone can open it.
           jq -n --arg title "Mod ${TAG#mod-v}" --arg url "$SERVER/$REPO/releases/tag/$TAG" \
-            --arg private "$PRIVATE" --rawfile notes notes.md \
-            '{embeds: [{title: $title, description: $notes} + (if $private == "false" then {url: $url} else {} end)],
+            --rawfile notes notes.md \
+            '{embeds: [{title: $title, url: $url, description: $notes}],
               allowed_mentions: {parse: []}}' > payload.json
           # -q first: no .curlrc of this shared user. `wait=true`: Discord answers once it has the message.
           status=$(printf 'url = "%s?wait=true"\n' "$WEBHOOK" \

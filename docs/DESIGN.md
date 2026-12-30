@@ -365,6 +365,8 @@ Accepted limits. What is said about `ninja-actions` was read there (commit 9d6ce
 
 **Proposed.** A `mod-v*` tag, which must be `mod-v` and `<Version>` in `mod/Plugin/MelvorLink.csproj`, runs the gate, builds the mod on `ngf-ci-ca1` and publishes a release with `MelvorLink-<version>.zip` and `SHA256SUMS`, with the version's section of the changelog as its notes and without becoming the latest release. The zip is extracted into the game folder and holds `mods/MelvorLink/` with the mod's two DLLs, `README.txt` and `LICENSE.txt`. The packaging script fails when the build leaves any other file, so no DLL of the game, Godot or the loader can be in it, and when a DLL holds the path of the build folder. The job `announce` then posts the notes to a Discord channel, through a webhook in the environment `announce`.
 
+**Agreed** (the owner, 2026-12-31). The post's title always links to the release, also while the repository is private. GitHub then shows the page only to somebody who is signed in with access, and "not found" to anyone else.
+
 Players update by hand, so **the bridge must keep taking messages from an older mod**. A change that needs a newer bridge is deployed there before the mod is released.
 
 Read in the loader's source (0.3.2): it loads every `.dll` directly in `mods` or one folder below it and ignores other files. It writes `Mod loaded: MelvorLink 0.2.0 (MelvorLink.dll)` with the first three parts of the DLL's version. It has no updater. Its guide for mod authors asks for a plain zip to extract into the game folder, with no installer, `.exe` or `.bat`.
