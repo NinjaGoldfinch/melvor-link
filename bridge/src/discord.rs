@@ -114,7 +114,7 @@ fn signed(discord: &Discord, headers: &HeaderMap, body: &[u8]) -> bool {
 }
 
 /// The header's value, when it is given exactly once.
-fn only<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a HeaderValue> {
+pub(crate) fn only<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a HeaderValue> {
     let mut all = headers.get_all(name).iter();
     match (all.next(), all.next()) {
         (Some(value), None) => Some(value),

@@ -1,6 +1,6 @@
 # Plan
 
-One heading is one task. Tasks 4 and 5 end with the owner. The prototype is done when task 4 is: food runs low in the game, and an alert arrives.
+One heading is one task. Tasks 4, 5 and 6 end with the owner. The prototype is done when task 4 is: food runs low in the game, and an alert arrives.
 
 Statuses are as in docs/DESIGN.md. The numbers in task 1 are **Proposed**: they are starting values, to be tuned from the log.
 
@@ -127,6 +127,14 @@ Every alert goes to Discord. Only `warn` and `error` also go to the phone, so fa
 - [x] Shows each skill's level, progress to the next, XP per hour and when the next level comes, from `action.skills`, and the fight, farming, ranching and the bank
 - [x] Answers from the last snapshot, with its age, and says when there has been no news. It never asks the mod: `status.get` stays unused
 - [ ] The owner sets up the application ([deploy/README.md](../deploy/README.md#the-discord-command-once)) and checks it in the game
+
+## 6. Status card in Discord
+
+One message in a channel that shows the owner's status and is kept up to date.
+
+- [x] The bridge gives the owner's card to a program on the same server: `GET /card` on a loopback listener of its own, with a token of its own ([docs/DESIGN.md](DESIGN.md#the-card))
+- [ ] A Discord bot, a second program, keeps one message up to date from it
+- [ ] The owner sets up the bot and its tokens, and checks that the tunnel does not reach the card
 
 ## Later
 

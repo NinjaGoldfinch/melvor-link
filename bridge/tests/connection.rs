@@ -4,9 +4,9 @@
 mod common;
 
 use common::{
-    ALICE_ID, ALICE_TOKEN, BOB_TOKEN, CHARACTER, INTERACTION_TOKEN, MOD_TOKEN, NICK, NOTIFY_TOKEN,
-    OWNER_ID, SIGNED_AT, USER_NAME, alert, answer_text, command, example, marked_snapshot, markers,
-    sign, signing_key, snapshot,
+    ALICE_ID, ALICE_TOKEN, BOB_TOKEN, CARD_TOKEN, CHARACTER, INTERACTION_TOKEN, MOD_TOKEN, NICK,
+    NOTIFY_TOKEN, OWNER_ID, SIGNED_AT, USER_NAME, alert, answer_embed, answer_text, command,
+    example, marked_snapshot, markers, sign, signing_key, snapshot,
 };
 use futures_util::{SinkExt, StreamExt};
 use melvor_bridge::Token;
@@ -80,6 +80,7 @@ impl Drop for Rig {
             WRONG_TOKEN,
             ALICE_TOKEN,
             BOB_TOKEN,
+            CARD_TOKEN,
             CHARACTER,
             "ExampleFood",
             "nonsense",
@@ -99,7 +100,7 @@ impl Drop for Rig {
         }
         for (_, event) in self.hub.posts.lock().unwrap().iter() {
             let event = event.to_string();
-            for token in [MOD_TOKEN, NOTIFY_TOKEN, ALICE_TOKEN, BOB_TOKEN] {
+            for token in [MOD_TOKEN, NOTIFY_TOKEN, ALICE_TOKEN, BOB_TOKEN, CARD_TOKEN] {
                 assert!(!event.contains(token));
             }
         }
@@ -114,7 +115,12 @@ impl Rig {
 
     /// With other players, as names and tokens.
     fn with(players: &[(&str, &str)]) -> Rig {
-        Rig::build(players, None)
+        Rig::build(players, None, Some(CARD_TOKEN))
+    }
+
+    /// With the owner alone and the card off.
+    fn without_card() -> Rig {
+        Rig::build(&[], None, None)
     }
 
     /// With `/discord` on, for the owner and alice.
@@ -125,10 +131,10 @@ impl Rig {
             public_key: signing_key().verifying_key(),
             users: users.to_vec(),
         };
-        Rig::build(&ALICE, Some(discord))
+        Rig::build(&ALICE, Some(discord), Some(CARD_TOKEN))
     }
 
-    fn build(players: &[(&str, &str)], discord: Option<Discord>) -> Rig {
+    fn build(players: &[(&str, &str)], discord: Option<Discord>, card: Option<&str>) -> Rig {
         let players = players.iter().map(|(name, token)| PlayerToken {
             name: (*name).to_owned(),
             token: Token::new(*token),
@@ -140,6 +146,7 @@ impl Rig {
             Token::new(MOD_TOKEN),
             players.collect(),
             discord,
+            card.map(Token::new),
             Duration::from_secs(300),
             Duration::from_secs(1_798_507_200),
             log,
@@ -160,6 +167,15 @@ impl Rig {
         let admitted = timeout(WAIT, self.bridge.admit());
         let admitted = admitted.await.expect("no room in the HTTP part");
         self.bridge.serve(admitted, far);
+        near
+    }
+
+    /// A raw connection to the card's listener.
+    async fn open_card(&self) -> DuplexStream {
+        let (near, far) = duplex(PIPE);
+        let admitted = timeout(WAIT, self.bridge.admit_card());
+        let admitted = admitted.await.expect("no room for the card");
+        self.bridge.serve_card(admitted, far);
         near
     }
 
@@ -1033,11 +1049,16 @@ async fn http(
     headers: &str,
     body: &[u8],
 ) -> (u16, String, String) {
-    let mut stream = rig.open(PIPE).await;
+    let stream = rig.open(PIPE).await;
     let head = format!(
         "{method} {path} HTTP/1.1\r\nHost: bridge.test\r\n{headers}Content-Length: {}\r\n\r\n",
         body.len()
     );
+    exchange(stream, head, body).await
+}
+
+/// Sends a request on a stream and reads until the bridge closes it.
+async fn exchange(mut stream: DuplexStream, head: String, body: &[u8]) -> (u16, String, String) {
     stream.write_all(head.as_bytes()).await.unwrap();
     stream.write_all(body).await.unwrap();
     let mut answer = Vec::new();
@@ -1160,4 +1181,257 @@ async fn discord_log_lines_come_once_a_minute() {
     for line in LINES {
         assert_eq!(rig.count(line), 2);
     }
+}
+
+/// A request to the card's listener.
+async fn card_http(rig: &Rig, method: &str, path: &str, headers: &str) -> (u16, String, String) {
+    let stream = rig.open_card().await;
+    let head = format!("{method} {path} HTTP/1.1\r\nHost: bridge.test\r\n{headers}\r\n");
+    exchange(stream, head, b"").await
+}
+
+fn bearer(token: &str) -> String {
+    format!("Authorization: Bearer {token}\r\n")
+}
+
+async fn card(rig: &Rig) -> (u16, String, String) {
+    card_http(rig, "GET", "/card", &bearer(CARD_TOKEN)).await
+}
+
+/// The card, which must be the embed of `/status` at the same time.
+async fn card_as_status(rig: &Rig) -> Value {
+    let now = Instant::now();
+    let (status, head, body) = card(rig).await;
+    assert_eq!(status, 200);
+    assert!(head.contains("\r\ncontent-type: application/json"));
+    let (status, _, asked) = interaction(rig, &command(OWNER_ID, true)).await;
+    assert_eq!(status, 200);
+    assert_eq!(now.elapsed(), Duration::ZERO);
+    let body: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(body, answer_embed(&asked));
+    body
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_card_is_the_embed_of_status() {
+    let rig = Rig::with_discord();
+    let (status, _, body) = card(&rig).await;
+    assert_eq!((status, body.as_str()), (204, ""));
+
+    let mut owner = rig.connect().await;
+    assert_eq!(card(&rig).await.0, 204);
+    let mut skill = example("snapshot.json")["data"].clone();
+    skill["taken_at"] = json!("skill");
+    skill["combat"] = Value::Null;
+    skill["action"] = json!({ "skill_id": "MelvorBase:Woodcutting", "target": "Oak Tree" });
+    send(&mut owner, snapshot_message(skill)).await;
+    settle().await;
+    let embed = card_as_status(&rig).await;
+    assert_eq!(embed["title"], "\u{1fa93} Woodcutting: Oak Tree");
+
+    send(&mut owner, example("snapshot.json")).await;
+    settle().await;
+    let embed = card_as_status(&rig).await;
+    assert!(embed["title"].as_str().unwrap().contains("Fighting"));
+
+    stay(&mut owner, 45).await;
+    let embed = card_as_status(&rig).await;
+    let text = embed["description"].as_str().unwrap();
+    assert!(text.starts_with("No news from the game"), "{text}");
+
+    drop(owner);
+    sleep(Duration::from_secs(200)).await;
+    let embed = card_as_status(&rig).await;
+    assert_eq!(embed["title"], "\u{1f4a4} The game is closed");
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_card_shows_the_owner_and_nobody_else() {
+    let rig = Rig::with(&ALICE);
+    let mut owner = rig.connect().await;
+    send(&mut owner, snapshot_message(marked_snapshot("Owner"))).await;
+    settle().await;
+    let (status, _, before) = card(&rig).await;
+    assert_eq!(status, 200);
+    for marker in markers("Owner") {
+        assert!(before.contains(&marker), "{marker}: {before}");
+    }
+
+    let mut alice = rig.connect_as(ALICE_TOKEN).await;
+    send(&mut alice, snapshot_message(marked_snapshot("Alice"))).await;
+    settle().await;
+    let named = format!("{}X-Player: alice\r\n", bearer(CARD_TOKEN));
+    for (path, headers) in [
+        ("/card", bearer(CARD_TOKEN)),
+        ("/card?player=alice", bearer(CARD_TOKEN)),
+        ("/card", named),
+    ] {
+        let (status, _, after) = card_http(&rig, "GET", path, &headers).await;
+        assert_eq!((status, &after), (200, &before));
+        for marker in markers("Alice") {
+            assert!(!after.contains(&marker), "{marker}");
+        }
+    }
+
+    // No refusal carries any of it.
+    let right = bearer(CARD_TOKEN);
+    let origin = format!("{right}Origin: http://example.com\r\n");
+    for (method, headers, refused) in [
+        ("GET", bearer(ALICE_TOKEN), 401),
+        ("GET", bearer(MOD_TOKEN), 401),
+        ("GET", String::new(), 401),
+        ("GET", right.repeat(2), 401),
+        ("GET", origin, 403),
+        ("POST", right.clone(), 405),
+        ("HEAD", right.clone(), 405),
+        ("PUT", right.clone(), 405),
+    ] {
+        let (status, head, body) = card_http(&rig, method, "/card", &headers).await;
+        assert_eq!((status, body.as_str()), (refused, ""), "{method} {headers}");
+        assert_eq!(head.contains("\r\nallow: get"), refused == 405);
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_routes_of_the_two_listeners() {
+    let right = bearer(CARD_TOKEN);
+    for rig in [Rig::with_discord(), Rig::without_card()] {
+        for headers in ["", right.as_str()] {
+            for method in ["GET", "POST"] {
+                assert_eq!(http(&rig, method, "/card", headers, b"").await.0, 404);
+            }
+        }
+    }
+
+    let rig = Rig::with_discord();
+    let upgrade = "Connection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\n\
+                   Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n";
+    for (method, path, headers) in [
+        ("GET", "/", ""),
+        ("GET", "/", upgrade),
+        ("GET", "/healthz", ""),
+        ("POST", "/discord", ""),
+        ("GET", "/card/x", right.as_str()),
+    ] {
+        let status = card_http(&rig, method, path, headers).await.0;
+        assert_eq!(status, 404, "{method} {path}");
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn without_the_cards_token_there_is_no_card() {
+    let rig = Rig::without_card();
+    let mut owner = rig.connect().await;
+    send(&mut owner, snapshot_message(marked_snapshot("Owner"))).await;
+    settle().await;
+    for headers in [
+        String::new(),
+        bearer(CARD_TOKEN),
+        bearer(MOD_TOKEN),
+        bearer(""),
+    ] {
+        let (status, _, body) = card_http(&rig, "GET", "/card", &headers).await;
+        assert_eq!((status, body.as_str()), (404, ""), "{headers}");
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_cards_limits_on_a_request() {
+    let rig = Rig::new();
+    let long = format!(
+        "{}X-Long: {}\r\n",
+        bearer(CARD_TOKEN),
+        "a".repeat(17 * 1024)
+    );
+    assert_eq!(card_http(&rig, "GET", "/card", &long).await.0, 431);
+
+    // A body that is announced and never sent is not waited for.
+    let started = Instant::now();
+    let headers = format!("{}Content-Length: 1000\r\n", bearer(CARD_TOKEN));
+    let (status, head, _) = card_http(&rig, "GET", "/card", &headers).await;
+    assert_eq!(status, 204);
+    assert!(head.contains("connection: close"));
+    assert_eq!(started.elapsed(), Duration::ZERO);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_wrong_token_for_the_card_is_logged_once_a_minute() {
+    const LINE: &str = "A request for the card had a wrong token.";
+    let rig = Rig::new();
+    let ask = async || {
+        for _ in 0..3 {
+            let answer = card_http(&rig, "GET", "/card", &bearer(WRONG_TOKEN)).await;
+            assert_eq!(answer.0, 401);
+        }
+    };
+    ask().await;
+    assert_eq!(rig.count(LINE), 1);
+    sleep(Duration::from_secs(61)).await;
+    ask().await;
+    assert_eq!(rig.count(LINE), 2);
+    let lines = rig.lines.lock().unwrap().len();
+    assert_eq!(card(&rig).await.0, 204);
+    assert_eq!(rig.lines.lock().unwrap().len(), lines);
+}
+
+/// Connections that send half a request.
+async fn slow_cards(rig: &Rig) -> Vec<DuplexStream> {
+    let mut slow = Vec::new();
+    for _ in 0..4 {
+        let mut stream = rig.open_card().await;
+        stream.write_all(b"GET /card HTTP/1.1\r\n").await.unwrap();
+        slow.push(stream);
+    }
+    slow
+}
+
+#[tokio::test(start_paused = true)]
+async fn five_slow_cards_hold_up_neither_the_mod_nor_status() {
+    let rig = Rig::with_discord();
+    let _slow = slow_cards(&rig).await;
+    let started = Instant::now();
+    let fifth = async {
+        assert_eq!(card(&rig).await.0, 200);
+        assert_eq!(started.elapsed().as_secs(), 10);
+    };
+    let others = async {
+        let mut owner = rig.connect().await;
+        send(&mut owner, snapshot_message(marked_snapshot("Owner"))).await;
+        settle().await;
+        assert!(asked(&rig, OWNER_ID).await.contains("OwnerFood"));
+        assert!(started.elapsed() < Duration::from_secs(1));
+        owner
+    };
+    let ((), _owner) = tokio::join!(fifth, others);
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_card_and_the_first_listener_take_no_places_of_each_other() {
+    let rig = Rig::new();
+    let started = Instant::now();
+    let slow = slow_cards(&rig).await;
+    let mut first = Vec::new();
+    for _ in 0..64 {
+        first.push(rig.open(PIPE).await);
+    }
+    assert_eq!(started.elapsed(), Duration::ZERO);
+    drop((slow, first));
+
+    let rig = Rig::new();
+    let mut owner = rig.connect().await;
+    send(&mut owner, snapshot_message(marked_snapshot("Owner"))).await;
+    settle().await;
+    let mut waiting = Vec::new();
+    for _ in 0..16 {
+        waiting.push(rig.websocket(PIPE).await);
+    }
+    let mut slow = Vec::new();
+    for _ in 0..64 {
+        let mut stream = rig.open(PIPE).await;
+        stream.write_all(b"GET / HTTP/1.1\r\n").await.unwrap();
+        slow.push(stream);
+    }
+    let started = Instant::now();
+    assert_eq!(card(&rig).await.0, 200);
+    assert_eq!(started.elapsed(), Duration::ZERO);
 }

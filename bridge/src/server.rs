@@ -1,6 +1,8 @@
-//! The listener: what happens before the upgrade, one task for each WebSocket, the route for Discord, and the
-//! program's loop. Anyone on the internet can get here, so nothing without the token changes anything.
+//! The listeners: what happens before the upgrade, one task for each WebSocket, the route for Discord, the
+//! route for the card, and the program's loops. Anyone on the internet can get to the first listener, so nothing
+//! without the token changes anything. The card's listener is on loopback and has that one route.
 
+use crate::card;
 use crate::discord::{self, MAX_BODY};
 use crate::event::{HubEvent, loggable_kind};
 use crate::hub::{Hub, send_loop};
@@ -16,11 +18,12 @@ use axum::extract::rejection::BytesRejection;
 use axum::extract::ws::rejection::WebSocketUpgradeRejection;
 use axum::extract::ws::{CloseFrame, Message as Frame, WebSocket, WebSocketUpgrade};
 use axum::extract::{DefaultBodyLimit, State as Shares};
-use axum::http::{HeaderMap, StatusCode, header};
+use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{get, post};
+use axum::routing::{any, get, post};
 use hyper_util::rt::TokioIo;
 use hyper_util::service::TowerToHyperService;
+use std::convert::Infallible;
 use std::future::Future;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
@@ -37,6 +40,8 @@ pub const HTTP_PLACES: usize = 64;
 /// Connections of one player that are alive after a good `hello`: the current one and those still being
 /// closed.
 pub const PLAYER_PLACES: usize = 4;
+/// Connections to the card's listener, apart from [`HTTP_PLACES`]. More wait in the system's queue.
+pub const CARD_PLACES: usize = 4;
 pub const MAX_MESSAGE: usize = 64 * 1024;
 pub const MAX_HELLO: usize = 4 * 1024;
 
@@ -66,6 +71,8 @@ pub(crate) struct Shared {
     roster: Roster,
     /// None when `/discord` is off.
     discord: Option<Discord>,
+    /// The card's token. None when the card is off.
+    card: Option<Token>,
     inner: Mutex<Inner>,
     pub(crate) wake: Notify,
     pub(crate) log: Log,
@@ -77,6 +84,7 @@ pub(crate) struct Shared {
     mods: watch::Sender<()>,
     places: Arc<Semaphore>,
     http: Arc<Semaphore>,
+    card_places: Arc<Semaphore>,
 }
 
 /// What the connections of one player share.
@@ -160,6 +168,7 @@ impl Bridge {
         token: Token,
         players: Vec<PlayerToken>,
         discord: Option<Discord>,
+        card: Option<Token>,
         gone_after: Duration,
         started: Duration,
         log: Log,
@@ -187,10 +196,12 @@ impl Bridge {
                 stopping: watch::Sender::new(false),
                 roster,
                 discord,
+                card,
                 seats,
                 mods: watch::Sender::new(()),
                 places: Arc::new(Semaphore::new(PLACES)),
                 http: Arc::new(Semaphore::new(HTTP_PLACES)),
+                card_places: Arc::new(Semaphore::new(CARD_PLACES)),
             }),
         }
     }
@@ -245,17 +256,27 @@ impl Bridge {
             let route = post(interaction).layer(DefaultBodyLimit::max(MAX_BODY));
             router = router.route("/discord", route);
         }
-        let router = router.with_state(self.shared.clone());
-        tokio::spawn(async move {
-            let connection = hyper::server::conn::http1::Builder::new()
-                .max_buf_size(16384)
-                .keep_alive(false)
-                .serve_connection(TokioIo::new(stream), TowerToHyperService::new(router))
-                .with_upgrades();
-            // It ends at the upgrade, so this never cuts a WebSocket. How it ended is nobody's business.
-            let _ = timeout(FIRST_LIMIT, connection).await;
-            drop(admitted);
-        });
+        serve_http(router.with_state(self.shared.clone()), admitted, stream);
+    }
+
+    /// Waits for room on the card's listener.
+    pub async fn admit_card(&self) -> Option<OwnedSemaphorePermit> {
+        // It fails only for a closed semaphore, and this one is never closed.
+        self.shared.card_places.clone().acquire_owned().await.ok()
+    }
+
+    /// Serves one connection of the card's listener in a task of its own. Without the card's token there is
+    /// no route at all.
+    pub fn serve_card<S>(&self, admitted: Option<OwnedSemaphorePermit>, stream: S)
+    where
+        S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+    {
+        let mut router = Router::new();
+        if self.shared.card.is_some() {
+            // `any`, because axum's `get` also answers HEAD.
+            router = router.route("/card", any(card_request));
+        }
+        serve_http(router.with_state(self.shared.clone()), admitted, stream);
     }
 
     /// Closes every mod's connection with 1001 and empties the queue, both within 5 seconds.
@@ -275,37 +296,89 @@ impl Bridge {
         }
     }
 
-    /// The program: accepts until `stop` is done.
+    /// The program: accepts until `stop` is done. `card` is the card's listener, which needs the card's
+    /// token.
     pub async fn run(
         &self,
         listener: TcpListener,
+        card: Option<TcpListener>,
         hub: impl Hub,
         stop: impl Future<Output = ()>,
     ) -> Result<(), &'static str> {
+        if card.is_some() && self.shared.card.is_none() {
+            return Err("there is a listener for the card and no token");
+        }
         let mut tasks = self.start(hub);
-        tokio::pin!(stop);
-        loop {
-            let accept = async {
-                let admitted = self.admit().await;
-                (admitted, listener.accept().await)
+        // The listeners live in this block, so both refuse new connections before the stop begins.
+        {
+            let mods = self.accept(listener);
+            let cards = async {
+                match card {
+                    Some(card) => self.accept_card(card).await,
+                    None => std::future::pending().await,
+                }
             };
+            tokio::pin!(stop, mods, cards);
             tokio::select! {
-                _ = &mut stop => break,
+                _ = &mut stop => {}
                 _ = &mut tasks.sender => return Err("the sender ended"),
                 _ = &mut tasks.ticker => return Err("the tick ended"),
-                (admitted, accepted) = accept => match accepted {
-                    Ok((stream, _)) => self.serve(admitted, stream),
-                    Err(_) => {
-                        self.shared.log.line("Could not accept a connection.");
-                        sleep(Duration::from_secs(1)).await;
-                    }
-                },
+                never = &mut mods => match never {},
+                never = &mut cards => match never {},
             }
         }
-        drop(listener);
         self.stop(tasks).await;
         Ok(())
     }
+
+    /// Accepts for ever. A fault pauses this loop only.
+    async fn accept(&self, listener: TcpListener) -> Infallible {
+        loop {
+            let admitted = self.admit().await;
+            match listener.accept().await {
+                Ok((stream, _)) => self.serve(admitted, stream),
+                Err(_) => {
+                    drop(admitted);
+                    self.shared.log.line("Could not accept a connection.");
+                    sleep(Duration::from_secs(1)).await;
+                }
+            }
+        }
+    }
+
+    /// As [`Bridge::accept`], for the card's listener and with its places.
+    async fn accept_card(&self, listener: TcpListener) -> Infallible {
+        loop {
+            let admitted = self.admit_card().await;
+            match listener.accept().await {
+                Ok((stream, _)) => self.serve_card(admitted, stream),
+                Err(_) => {
+                    drop(admitted);
+                    self.shared
+                        .log
+                        .line("Could not accept a connection for the card.");
+                    sleep(Duration::from_secs(1)).await;
+                }
+            }
+        }
+    }
+}
+
+/// The HTTP part of one connection, in a task of its own, with the limits both listeners have.
+fn serve_http<S>(router: Router, admitted: Option<OwnedSemaphorePermit>, stream: S)
+where
+    S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+{
+    tokio::spawn(async move {
+        let connection = hyper::server::conn::http1::Builder::new()
+            .max_buf_size(16384)
+            .keep_alive(false)
+            .serve_connection(TokioIo::new(stream), TowerToHyperService::new(router))
+            .with_upgrades();
+        // It ends at the upgrade, so this never cuts a WebSocket. How it ended is nobody's business.
+        let _ = timeout(FIRST_LIMIT, connection).await;
+        drop(admitted);
+    });
 }
 
 /// The deploy reads the version from here, to tell the new program from the old one.
@@ -348,6 +421,45 @@ async fn interaction(
         }
         answer
     };
+    response(answer)
+}
+
+/// The program's on the same server (see [`card`]). Its body is never read.
+async fn card_request(
+    Shares(shared): Shares<Arc<Shared>>,
+    method: Method,
+    headers: HeaderMap,
+) -> Response {
+    // The route is there only with the token.
+    let Some(token) = &shared.card else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    let now = shared.now();
+    let answer = {
+        let mut inner = shared.lock();
+        let answer = card::answer(
+            token,
+            &method,
+            &headers,
+            &shared.roster,
+            &inner.players,
+            now,
+        );
+        if let Some(line) = answer.line {
+            shared.ignore(&mut inner, line);
+        }
+        answer
+    };
+    let mut response = response(answer);
+    if response.status() == StatusCode::METHOD_NOT_ALLOWED {
+        let allowed = HeaderValue::from_static("GET");
+        response.headers_mut().insert(header::ALLOW, allowed);
+    }
+    response
+}
+
+/// An answer's status, with its body as JSON when it has one.
+fn response(answer: discord::Answer) -> Response {
     match answer.body {
         Some(body) => {
             let json = [(header::CONTENT_TYPE, "application/json")];
