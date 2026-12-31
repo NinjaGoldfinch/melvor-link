@@ -2,12 +2,14 @@ using System.Collections.Concurrent;
 using System.Text.Json;
 using GamesByMalcs.Melvor2;
 using GamesByMalcs.Melvor2.Components.Actions;
+using GamesByMalcs.Melvor2.Components.Characters;
 using GamesByMalcs.Melvor2.Components.Equipment;
 using GamesByMalcs.Melvor2.Components.Inventories;
 using GamesByMalcs.Melvor2.Components.SlayerTasks;
 using GamesByMalcs.Melvor2.Entities.Agility;
 using GamesByMalcs.Melvor2.Entities.Combat;
 using GamesByMalcs.Melvor2.Entities.Thieving;
+using GamesByMalcs.Melvor2.EventBus;
 using MelvorLink.Core;
 using MelvorModLoader;
 
@@ -34,7 +36,12 @@ public sealed class MelvorLinkMod : IMod
     ThievingEntity? _thieving;
     AgilityEntity? _agility;
     SlayerTasksComponent? _slayerTasks;
-    GameReader _reader = new();
+    EventChannel<ActionPerformedEventArgs>? _actionChannel;
+    EventHandler<ActionPerformedEventArgs>? _onAction;
+    EnemyComponent? _enemy;
+    EventHandler<EnemyKilledEventArgs>? _onKilled;
+    ActionCounter _actions = new();
+    GameReader _reader = null!;
     SupplyTimes _times = null!;
     UseCounter _uses = new();
     string _characterName = "";
@@ -87,7 +94,11 @@ public sealed class MelvorLinkMod : IMod
         {
             Game? game = GameAccess.CurrentGame is { IsSaveLoaded: true } open ? open : null;
             if (!ReferenceEquals(game, _game)) Rebind(game);
-            if (game != null) SyncSlayerTasks();
+            if (game != null)
+            {
+                SyncSlayerTasks();
+                SyncEnemy();
+            }
             DrainDeaths();
             DrainSlayer();
             while (_lines.TryTake(out string line)) _ctx.Log(line);
@@ -95,7 +106,7 @@ public sealed class MelvorLinkMod : IMod
             _next = now + EveryMs;
             if (game != null)
             {
-                Snapshot snapshot = _times.Update(_reader.Read(game), _uses.Totals());
+                Snapshot snapshot = _times.Update(_reader.Read(game, _actions), _uses.Totals());
                 _ctx.Log("snapshot " + JsonSerializer.Serialize(snapshot, Wire.Options));
                 _sink?.SnapshotTaken(snapshot);
                 LogAlerts(_alerts.Update(snapshot));
@@ -195,6 +206,14 @@ public sealed class MelvorLinkMod : IMod
             catch (Exception e) { _ctx.Log("Could not unbind slayer: " + e); }
         }
 
+        if (_actionChannel != null && _onAction != null)
+        {
+            try { _actionChannel.Unsubscribe(_onAction); }
+            catch (Exception e) { _ctx.Log("Could not unbind the event bus: " + e); }
+            _actionChannel = null;
+        }
+        UnbindKills();
+
         try
         {
             DrainDeaths();
@@ -215,7 +234,20 @@ public sealed class MelvorLinkMod : IMod
         _game = game;
         _times = NewTimes();
         _uses = new();
-        _reader = new();
+        _reader = new(text => _ctx.Log(text));
+        ActionCounter actions = new();
+        _actions = actions;
+        // The handlers keep their own character's counter, so a late event never counts for the next one.
+        _onAction = (_, e) =>
+        {
+            try { actions.ActionDone(e.IsSubAction); }
+            catch { }
+        };
+        _onKilled = (_, _) =>
+        {
+            try { actions.EnemyKilled(); }
+            catch { }
+        };
         _combat = game == null ? null : GameReader.Entity<CombatEntity>(game, "MelvorBase:Combat");
         _thieving = game == null ? null : GameReader.Entity<ThievingEntity>(game, "MelvorBase:Thieving");
         _agility = game == null ? null : GameReader.Entity<AgilityEntity>(game, "MelvorBase:Agility");
@@ -255,8 +287,62 @@ public sealed class MelvorLinkMod : IMod
         {
             _ctx.Log("Agility entity was not found.");
         }
-        if (game != null) SyncSlayerTasks();
+        if (game != null)
+        {
+            BindActions(game);
+            SyncSlayerTasks();
+            SyncEnemy();
+        }
         _ctx.Log(game == null ? "No character is open." : "Watching " + game.CharacterName);
+    }
+
+    void BindActions(Game game)
+    {
+        try
+        {
+            if (GameReader.Entity<EventBusEntity>(game, "MelvorBase:EventBus") is not { } bus)
+            {
+                _ctx.Log("Event bus was not found. Actions an hour are not sent.");
+                return;
+            }
+            var channel = bus.BusComponent.EventBus.ActionPerformed;
+            channel.Subscribe(_onAction!);
+            _actionChannel = channel;
+            _actions.WatchesActions = true;
+        }
+        catch (Exception e) { _ctx.Log("Could not bind the event bus: " + e); }
+    }
+
+    // Combat may make a new enemy component, so it is compared as the slayer tasks are.
+    void SyncEnemy()
+    {
+        try
+        {
+            var current = _combat?.Enemy;
+            if (ReferenceEquals(current, _enemy)) return;
+            UnbindKills();
+            _enemy = current;
+            if (current == null) return;
+            try
+            {
+                current.Killed += _onKilled;
+                _actions.WatchesKills = true;
+            }
+            catch (Exception e) { _ctx.Log("Could not bind kills: " + e); }
+        }
+        catch (Exception e)
+        {
+            _ctx.Log("Could not check the enemy: " + e);
+        }
+    }
+
+    void UnbindKills()
+    {
+        _actions.WatchesKills = false;
+        if (_enemy == null) return;
+        try { _enemy.Killed -= _onKilled; }
+        catch (Exception e) { _ctx.Log("Could not unbind kills: " + e); }
+        _enemy = null;
     }
 
     void SyncSlayerTasks()

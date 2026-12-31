@@ -1,6 +1,7 @@
 using GamesByMalcs.Melvor2;
 using GamesByMalcs.Melvor2.Components.Equipment;
 using GamesByMalcs.Melvor2.Components.Trackers;
+using GamesByMalcs.Melvor2.Core;
 using GamesByMalcs.Melvor2.Core.QueuedTimers;
 using GamesByMalcs.Melvor2.Core.TickTimer;
 using GamesByMalcs.Melvor2.Data.Items;
@@ -26,12 +27,17 @@ internal sealed class GameReader
     readonly AutomationItems _automation = new();
     readonly Dictionary<string, Item> _seenAutomation = new(StringComparer.Ordinal);
     readonly LostItems _lost = new();
+    readonly ActionRate _rate = new();
+    readonly Action<string> _log;
+    bool _goldFailed;
 
-    public Snapshot Read(Game game)
+    public GameReader(Action<string> log) => _log = log;
+
+    public Snapshot Read(Game game, ActionCounter counter)
     {
         DateTimeOffset now = DateTimeOffset.Now;
         CombatInfo? combat = Combat(game);
-        ActionInfo? action = Action(game, now, combat);
+        ActionInfo? action = Action(game, now, combat, counter);
         IReadOnlyList<LogEntry>? entries = ReadLog(game, now);
         bool? stopsWhenFull = ReadStopsWhenFull();
         BankInfo? bank = Bank(game, entries, now);
@@ -45,13 +51,38 @@ internal sealed class GameReader
     public static T? Entity<T>(Game game, string id) where T : GameEntity =>
         game.Entities.TryGetObjectById(id, out GameEntity? entity) ? entity as T : null;
 
-    static ActionInfo? Action(Game game, DateTimeOffset now, CombatInfo? combat)
+    ActionInfo? Action(Game game, DateTimeOffset now, CombatInfo? combat, ActionCounter counter)
     {
         if (game.ActionManager.ActiveActions.LastOrDefault() is not { } action) return null;
-        (IReadOnlyList<SkillInfo>? skills, IReadOnlyList<UsedSupply>? supplies) = Tracked(action.Entity, now, combat);
+        (IReadOnlyList<SkillInfo>? skills, IReadOnlyList<UsedSupply>? supplies, long? goldPerHour) =
+            Tracked(action.Entity, now, combat);
         HeldItem? food = ActionFood(action.Entity);
         HeldItem? bait = ActionBait(action.Entity);
-        return new ActionInfo(action.Entity.Id, action.CurrentDescription?.DisplayName.Text ?? "", skills, supplies, food, bait);
+        string skillId = action.Entity.Id;
+        string target = action.CurrentDescription?.DisplayName.Text ?? "";
+        return new ActionInfo(
+            skillId, target, skills, supplies, food, bait, ActionsPerHour(action.Entity, skillId, target, counter),
+            goldPerHour);
+    }
+
+    long? ActionsPerHour(GameEntity entity, string skillId, string target, ActionCounter counter)
+    {
+        long? tick = null;
+        TimeSpan tickLength = TimeSpan.Zero;
+        long? count = counter.Count(skillId);
+        try
+        {
+            if (entity is ITrackedEntity { Tracker: { } tracker })
+            {
+                tick = tracker.CurrentTick;
+                tickLength = TimeSpan.FromMilliseconds(Constants.TickInterval);
+            }
+        }
+        catch
+        {
+            tick = null;
+        }
+        return _rate.Update(skillId, target, count, tick, tickLength);
     }
 
     static HeldItem? ActionFood(GameEntity entity)
@@ -113,10 +144,10 @@ internal sealed class GameReader
         }
     }
 
-    static (IReadOnlyList<SkillInfo>? Skills, IReadOnlyList<UsedSupply>? Supplies) Tracked(
+    (IReadOnlyList<SkillInfo>? Skills, IReadOnlyList<UsedSupply>? Supplies, long? GoldPerHour) Tracked(
         GameEntity entity, DateTimeOffset now, CombatInfo? combat)
     {
-        if (entity is not ITrackedEntity { Tracker: { } tracker }) return (null, null);
+        if (entity is not ITrackedEntity { Tracker: { } tracker }) return (null, null, null);
 
         double shortestMs = LevelProgress.ShortestPeriod.TotalMilliseconds;
         var period = tracker.Periods.FirstOrDefault(p => p.CycleDuration >= shortestMs);
@@ -186,7 +217,39 @@ internal sealed class GameReader
 
         return (
             LevelProgress.Skills(now, samplePeriod, skillReadings),
-            ActionSupplies.InUse(now, samplePeriod, supplyReadings, combat));
+            ActionSupplies.InUse(now, samplePeriod, supplyReadings, combat),
+            hasRange ? Gold(period!, range.Min, range.Max, samplePeriod) : null);
+    }
+
+    // The footer's bank total: items and currencies, without ammo and toolbelt items (Equipables).
+    long? Gold(IReadOnlyTrackerPeriod period, int min, int max, TimeSpan samplePeriod)
+    {
+        try
+        {
+            var readings = new List<GoldReading>();
+            foreach (var (item, raw) in period.Items)
+            {
+                long price = item.SellsFor is { Currency: { } currency } sells
+                    ? GoldRate.Price(currency.Id, sells.Quantity)
+                    : 0;
+                readings.Add(new GoldReading(price, raw.Skip(min).Take(max - min).Select(x => (long)x).ToList()));
+            }
+            foreach (var (currency, raw) in period.Currencies)
+            {
+                readings.Add(new GoldReading(
+                    GoldRate.Price(currency.Id, 1), raw.Skip(min).Take(max - min).Select(x => (long)x).ToList()));
+            }
+            return GoldRate.PerHour(samplePeriod, readings);
+        }
+        catch (Exception e)
+        {
+            if (!_goldFailed)
+            {
+                _goldFailed = true;
+                _log($"Gold could not be read ({e.GetType().Name}). Gold an hour is not sent while this lasts.");
+            }
+            return null;
+        }
     }
 
     static CombatInfo? Combat(Game game)

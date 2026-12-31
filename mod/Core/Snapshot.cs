@@ -28,10 +28,11 @@ public sealed record StoppedInfo(DateTimeOffset? ReasonAt, DateTimeOffset? BankL
 /// <summary>
 /// Active action, or null when idle.
 /// Skills and Supplies are null when the entity has no tracker and empty when there is nothing to show.
+/// ActionsPerHour counts kills in a fight; it and GoldPerHour are null when not known, and gold can be below 0.
 /// </summary>
 public sealed record ActionInfo(
     string SkillId, string Target, IReadOnlyList<SkillInfo>? Skills = null, IReadOnlyList<UsedSupply>? Supplies = null,
-    HeldItem? Food = null, HeldItem? Bait = null);
+    HeldItem? Food = null, HeldItem? Bait = null, long? ActionsPerHour = null, long? GoldPerHour = null);
 
 /// <summary>
 /// One skill tracked by the active action. Name is translated and only for showing.
