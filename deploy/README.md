@@ -2,7 +2,7 @@
 
 A `v*` tag builds the bridge and publishes a GitHub release ([release.yml](../.github/workflows/release.yml)). It deploys nothing. Putting a release on the server is a second workflow that the owner starts by hand ([deploy.yml](../.github/workflows/deploy.yml)). [docs/DESIGN.md](../docs/DESIGN.md#release-and-deploy) has the limits that are accepted with this.
 
-A release is built and deployed on the runner with the label `proxmox`, which this repository shares with the owner's other repositories under one user. This repository's pull requests are built on `ngf-ci-ca1` instead, but a branch's own workflow can still name `proxmox`.
+A release is built and deployed on the runner with the label `proxmox`, which this repository shares with the owner's other repositories under one user. This repository's pull requests are built on `ngf-ci-ca1` instead, and a guard on the `proxmox` machine stops a branch's own workflow that names it ([docs/DESIGN.md](../docs/DESIGN.md#release-and-deploy)).
 
 What is said here about the server's side was checked against `NinjaGoldfinch/ninja-actions` at commit 9d6ce2f on 2026-12-30. Its `v1` tag can move.
 
@@ -54,7 +54,7 @@ First the settings of this repository on GitHub, all of them before the key is s
 5. A test of the environment's branch limit. `guard` refuses another branch first, so the test needs a copy of the workflow without it:
    - On a throwaway branch, with no pull request opened from it, change `deploy.yml` so that the job with `environment: prod` has no `needs: guard` and its only step is `run: echo reached`. Remove the `uses:` step with its `with:`.
    - Push the branch and start the workflow there: `gh workflow run deploy.yml --ref <branch> -f env=prod -f version=v0.0.0`.
-   - Look at the `deploy` job itself (`deploy` is its id; GitHub lists it under its name, of the form `Deploy <version> to <env>`), not at the run's result, because `guard` fails on that branch anyway. GitHub must refuse the job because of the environment's rule, with no step run. If `echo` ran, the branch limit is wrong: do not store the key.
+   - Look at the `deploy` job itself (`deploy` is its id; GitHub lists it under its name, of the form `Deploy <version> to <env>`), not at the run's result, because `guard` fails on that branch anyway. GitHub must refuse the job because of the environment's rule, with no step run. If `echo` ran, the branch limit is wrong: do not store the key. With the runner's guard on, `echo` cannot run either way, so read the reason: it must say that the branch is not allowed to deploy to `prod`.
    - Delete the branch.
 
    Check that no repository secret is called `DEPLOY_SSH_KEY`.

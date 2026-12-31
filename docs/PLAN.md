@@ -131,5 +131,5 @@ Every alert goes to Discord. Only `warn` and `error` also go to the phone, so fa
 ## Later
 
 - **An unsafe fight:** warn when an enemy can kill from the health at which eating starts. `Enemy.Stats.MaxHit` is before armour, resistance and ward, and says nothing about special attacks, so it is not enough by itself.
-- **A public version (the owner is considering it):** each player gives the mod their own Discord webhook or ntfy address, so nobody needs the bridge or `ninja-notify`. Before the repository is public, move CI off the owner's runner: no pull request from a stranger may reach a self-hosted runner, and only the settings of the two runners and of GitHub can stop that, not a workflow file.
+- **A public version (the owner is considering it):** each player gives the mod their own Discord webhook or ntfy address, so nobody needs the bridge or `ninja-notify`. The repository itself can be public before that: [README.md](../README.md#ci) has the two settings that keep strangers' code off the runners.
 - **Melvor Idle 1.**
