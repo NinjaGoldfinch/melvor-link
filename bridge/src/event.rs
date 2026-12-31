@@ -17,6 +17,8 @@ pub const MAX_EVENT: usize = 4096;
 pub const MAX_FIELDS: usize = 25;
 /// The hub's limit for `id` and `dedupe_key`, in characters.
 pub const MAX_TEXT: usize = 200;
+/// The most characters of a mod's `body` that are passed on. The hub takes more.
+pub const MAX_BODY: usize = 600;
 
 #[derive(Debug, Clone, Serialize)]
 pub struct HubEvent {
@@ -30,6 +32,9 @@ pub struct HubEvent {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub dedupe_key: Option<String>,
     pub title: String,
+    /// The alert's text. The hub escapes it for Discord, so it holds no backslashes of its own.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub body: Option<String>,
     pub fields: Map<String, Value>,
     pub occurred_at: String,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -85,15 +90,31 @@ impl HubEvent {
             state,
             dedupe_key,
             title: text("title")?,
+            body: None,
             fields,
             occurred_at: text("occurred_at")?,
             expires_in_seconds: None,
         };
         event.expires_in_seconds = event.is_open().then_some(ALERT_EXPIRES_IN_SECONDS);
-        // The bridge keeps an open one whole, so both are limits on what it holds. They count the event the
-        // hub would get, not what the mod sent.
+        // The bridge keeps an open one whole, so both are limits on what it holds. They count the event with
+        // its `fields` and without a `body`, so that a `body` never loses an alert.
         if event.fields.len() > MAX_FIELDS || serde_json::to_vec(&event).ok()?.len() > MAX_EVENT {
             return None;
+        }
+        let body = data
+            .get("body")
+            .and_then(Value::as_str)
+            .filter(|body| !body.trim().is_empty() && body.chars().count() <= MAX_BODY);
+        if let Some(body) = body {
+            // The text says all that the fields did. JSON escapes can still make it too large to keep.
+            let told = HubEvent {
+                body: Some(body.to_owned()),
+                fields: Map::new(),
+                ..event.clone()
+            };
+            if serde_json::to_vec(&told).ok()?.len() <= MAX_EVENT {
+                return Some(told);
+            }
         }
         Some(event)
     }

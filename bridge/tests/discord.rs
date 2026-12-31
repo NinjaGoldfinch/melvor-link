@@ -405,7 +405,7 @@ fn the_example_of_hunting_in_full() {
     });
     let description = "\
 **Level 81** \u{25b0}\u{25b0}\u{25b0}\u{25b0}\u{25b0}\u{25b0}\u{25b0}\u{25b1}\u{25b1}\u{25b1} 75%
-25,455 XP an hour, level 82 <t:1798486201:R>
+Level 82 <t:1798486201:R>. 25,455 XP an hour
 
 \u{1faa4} Reinforced Snare: 637 left, runs out <t:1798493401:R>
 \u{1f331} Farm: 17 growing, 9 empty, next ready <t:1798481400:R>
@@ -417,7 +417,7 @@ fn the_example_of_hunting_in_full() {
             "title": "\u{1f3f9} Hunting: Wild Wolf",
             "description": description,
             "color": GREEN,
-            "footer": { "text": "Last update from the game" },
+            "footer": { "text": "Last updated" },
             "timestamp": "2026-12-28T17:30:01.000Z",
         }))
     );
@@ -467,9 +467,9 @@ fn the_example_of_a_fight_in_full() {
 \u{2764}\u{fe0f} Health: 310 of 420
 
 **Magic 72** \u{25b0}\u{25b0}\u{25b0}\u{25b0}\u{25b1}\u{25b1}\u{25b1}\u{25b1}\u{25b1}\u{25b1} 41%
-18,200 XP an hour, level 73 <t:1798482601:R>
+Level 73 <t:1798482601:R>. 18,200 XP an hour
 **Hitpoints 70** \u{25b0}\u{25b0}\u{25b0}\u{25b0}\u{25b0}\u{25b0}\u{25b1}\u{25b1}\u{25b1}\u{25b1} 66%
-6,060 XP an hour, level 71 <t:1798497001:R>
+Level 71 <t:1798497001:R>. 6,060 XP an hour
 
 **Runs out first**
 \u{26a0}\u{fe0f} Fire Rune: 1,150 left, <t:1798480201:R>
@@ -486,7 +486,7 @@ fn the_example_of_a_fight_in_full() {
             "title": "\u{2694}\u{fe0f} Fighting: Black Knight",
             "description": description,
             "color": ORANGE,
-            "footer": { "text": "Last update from the game" },
+            "footer": { "text": "Last updated" },
             "timestamp": "2026-12-28T17:30:01.000Z",
         }))
     );
@@ -496,7 +496,10 @@ fn the_example_of_a_fight_in_full() {
 #[test]
 fn an_old_mods_snapshot_in_full() {
     let mut data = example("snapshot.json")["data"].clone();
-    data["action"].as_object_mut().unwrap().remove("supplies");
+    let action = data["action"].as_object_mut().unwrap();
+    for key in ["supplies", "actions_per_hour", "gold_per_hour"] {
+        action.remove(key);
+    }
     for pointer in [
         "/combat/food",
         "/combat/ammo",
@@ -510,7 +513,7 @@ fn an_old_mods_snapshot_in_full() {
 \u{2764}\u{fe0f} Health: 310 of 420
 
 **Example Skill 62** \u{25b0}\u{25b0}\u{25b0}\u{25b0}\u{25b0}\u{25b0}\u{25b1}\u{25b1}\u{25b1}\u{25b1} 67%
-36,000 XP an hour, level 63 <t:1798479601:R>
+Level 63 <t:1798479601:R>. 36,000 XP an hour
 **Example Mastered Skill 99**
 12,000 XP an hour
 
@@ -529,7 +532,7 @@ fn an_old_mods_snapshot_in_full() {
             "title": "\u{2694}\u{fe0f} Fighting: Example Enemy",
             "description": description,
             "color": ORANGE,
-            "footer": { "text": "Last update from the game" },
+            "footer": { "text": "Last updated" },
             "timestamp": "2026-12-28T17:30:01.000Z",
         }))
     );
@@ -589,7 +592,7 @@ fn no_news_and_a_closed_game() {
             "title": "\u{1f4a4} The game is closed",
             "description": format!("Last seen <t:1798479001:R>\nLast activity: {foe}"),
             "color": GREY,
-            "footer": { "text": "Last update from the game" },
+            "footer": { "text": "Last updated" },
             "timestamp": "2026-12-28T17:30:01.000Z",
         });
         assert_eq!(rig.embed(&asked), kept, "{name}");

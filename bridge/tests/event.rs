@@ -1,7 +1,7 @@
 mod common;
 
 use common::{alert, example, has_null};
-use melvor_bridge::event::{HubEvent, loggable_kind};
+use melvor_bridge::event::{HubEvent, MAX_BODY, loggable_kind};
 use serde_json::{Value, json};
 
 fn built(data: &Value) -> Value {
@@ -32,6 +32,7 @@ fn every_example_comes_out_without_a_null() {
         }
         let event = built(&message["data"]);
         assert!(!has_null(&event));
+        assert_eq!(event.get("body"), Some(&message["data"]["body"]));
         for key in [
             "v",
             "id",
@@ -44,9 +45,15 @@ fn every_example_comes_out_without_a_null() {
         ] {
             assert!(event.get(key).is_some(), "{key}");
         }
+
+        let mut without_body = message["data"].clone();
+        without_body.as_object_mut().unwrap().remove("body");
+        let stripped = built(&without_body);
+        assert!(!has_null(&stripped));
+        assert!(stripped.get("body").is_none());
         seen += 1;
     }
-    assert_eq!(seen, 5);
+    assert_eq!(seen, 8);
 }
 
 #[test]
@@ -55,16 +62,13 @@ fn a_death() {
         built(&example("death-event.json")["data"]),
         json!({
             "v": 1,
-            "id": "a1b2:death:4",
+            "id": "a1b2:death:5",
             "service": "melvor-idle-2",
             "kind": "combat.death",
             "severity": "error",
-            "title": "Died, lost 1 MelvorBase:ExampleHelmet",
-            "fields": {
-                "character": "ExampleCharacter",
-                "item_id": "MelvorBase:ExampleHelmet",
-                "quantity": 1
-            },
+            "title": "💀 You died to Example Enemy",
+            "body": "Lost: 1 Example Helmet.\n\nExampleCharacter",
+            "fields": {},
             "occurred_at": "2026-12-29T08:10:00+13:00"
         })
     );
@@ -76,18 +80,15 @@ fn food_that_is_no_longer_low() {
         built(&example("food-resolved-event.json")["data"]),
         json!({
             "v": 1,
-            "id": "a1b2:food:3",
+            "id": "a1b2:food_out:4",
             "service": "melvor-idle-2",
-            "kind": "combat.food_low",
+            "kind": "combat.food_out",
             "severity": "error",
             "state": "resolved",
-            "dedupe_key": "melvor-idle-2:ExampleCharacter:food",
-            "title": "Food is no longer low",
-            "fields": {
-                "character": "ExampleCharacter",
-                "item_id": "MelvorBase:ExampleFood",
-                "quantity": 500
-            },
+            "dedupe_key": "melvor-idle-2:ExampleCharacter:food_out",
+            "title": "✅ Example Food restocked",
+            "body": "500 left.\n\nExampleCharacter · Fighting: Example Enemy",
+            "fields": {},
             "occurred_at": "2026-12-29T07:02:00+13:00"
         })
     );
@@ -99,21 +100,16 @@ fn supply_that_is_low_and_resolved() {
         built(&example("supply-low-event.json")["data"]),
         json!({
             "v": 1,
-            "id": "a1b2:supply:5",
+            "id": "a1b2:supply:6",
             "service": "melvor-idle-2",
             "kind": "activity.supply_low",
             "severity": "warn",
             "state": "open",
             "dedupe_key": "melvor-idle-2:ExampleCharacter:supply",
             "expires_in_seconds": 7200,
-            "title": "Low Example Trap: 20 left",
-            "fields": {
-                "character": "ExampleCharacter",
-                "item_id": "MelvorBase:ExampleTrap",
-                "item": "Example Trap",
-                "quantity": 20,
-                "runs_out_at": "2026-12-29T08:55:00+13:00"
-            },
+            "title": "🪤 Example Trap running low",
+            "body": "20 left, gone in about 25 minutes (8:55 am).\n\nExampleCharacter · Hunting: Example Prey",
+            "fields": {},
             "occurred_at": "2026-12-29T08:30:00+13:00"
         })
     );
@@ -122,26 +118,22 @@ fn supply_that_is_low_and_resolved() {
         built(&example("supply-resolved-event.json")["data"]),
         json!({
             "v": 1,
-            "id": "a1b2:supply:6",
+            "id": "a1b2:supply:7",
             "service": "melvor-idle-2",
             "kind": "activity.supply_low",
             "severity": "warn",
             "state": "resolved",
             "dedupe_key": "melvor-idle-2:ExampleCharacter:supply",
-            "title": "Example Trap is no longer low",
-            "fields": {
-                "character": "ExampleCharacter",
-                "item_id": "MelvorBase:ExampleTrap",
-                "item": "Example Trap",
-                "quantity": 500,
-                "runs_out_at": "2026-12-29T18:57:00+13:00"
-            },
+            "title": "✅ Example Trap restocked",
+            "body": "500 left, enough for about 10 hours.\n\nExampleCharacter · Hunting: Example Prey",
+            "fields": {},
             "occurred_at": "2026-12-29T08:32:00+13:00"
         })
     );
 
     let mut no_longer_used = example("supply-resolved-event.json")["data"].clone();
-    no_longer_used["title"] = json!("Example Trap is no longer used");
+    no_longer_used.as_object_mut().unwrap().remove("body");
+    no_longer_used["title"] = json!("✅ Example Trap is no longer used");
     no_longer_used["fields"]["quantity"] = Value::Null;
     no_longer_used["fields"]["runs_out_at"] = Value::Null;
     let built_unused = built(&no_longer_used);
@@ -155,7 +147,7 @@ fn supply_that_is_low_and_resolved() {
 #[test]
 fn an_open_one_with_a_key_expires_and_other_keys_are_not_copied() {
     let mut data = alert("a:food:1", "food", "open");
-    for key in ["body", "quote", "url", "needs_action"] {
+    for key in ["quote", "url", "needs_action"] {
         data[key] = json!("x");
     }
     data["expires_in_seconds"] = json!(1);
@@ -169,6 +161,123 @@ fn an_open_one_with_a_key_expires_and_other_keys_are_not_copied() {
 
     data["dedupe_key"] = Value::Null;
     assert!(built(&data).get("expires_in_seconds").is_none());
+}
+
+/// The alert with this `body`.
+fn with_body(body: Value) -> Value {
+    let mut data = alert("a:food:1", "food", "open");
+    data["body"] = body;
+    data
+}
+
+#[test]
+fn a_good_body_is_passed_on_and_the_fields_go_out_empty() {
+    assert_eq!(MAX_BODY, 600);
+    let lines = "\u{1f356} Example Food: 18 left\n\nRuns out soon. *not escaped* \u{1f480}";
+    for body in ["a".repeat(600), "\u{1f356}".repeat(600), lines.to_owned()] {
+        let event = built(&with_body(json!(body)));
+        assert_eq!(event["body"], body);
+        assert_eq!(event["fields"], json!({}));
+        assert_eq!(event["title"], "Low food: 18 left");
+        assert_eq!(event.as_object().unwrap().len(), 12);
+    }
+}
+
+#[test]
+fn a_body_that_cannot_be_used_leaves_out_only_itself() {
+    let without = built(&alert("a:food:1", "food", "open"));
+    for body in [
+        json!("a".repeat(601)),
+        json!("\u{1f356}".repeat(601)),
+        json!(""),
+        json!(" \n\t "),
+        Value::Null,
+        json!(7),
+        json!(["a"]),
+        json!({ "a": "b" }),
+    ] {
+        assert_eq!(built(&with_body(body.clone())), without, "{body}");
+    }
+}
+
+#[test]
+fn an_event_without_a_body_is_as_before_byte_for_byte() {
+    let event = HubEvent::from_mod(&alert("a:food:1", "food", "open")).unwrap();
+    assert_eq!(
+        serde_json::to_string(&event).unwrap(),
+        concat!(
+            r#"{"v":1,"id":"a:food:1","service":"melvor-idle-2","kind":"combat.food_low","#,
+            r#""severity":"warn","state":"open","#,
+            r#""dedupe_key":"melvor-idle-2:ExampleCharacter:food","title":"Low food: 18 left","#,
+            r#""fields":{"character":"ExampleCharacter","item_id":"MelvorBase:ExampleFood"},"#,
+            r#""occurred_at":"2026-12-29T06:30:00+13:00","expires_in_seconds":7200}"#,
+        )
+    );
+}
+
+/// A control character takes six bytes as JSON.
+#[test]
+fn a_body_that_would_make_the_event_too_large_is_left_out() {
+    let mut data = with_body(json!(format!("a{}", "\u{1}".repeat(599))));
+    data["title"] = json!("a".repeat(600));
+    let event = built(&data);
+    assert!(event.get("body").is_none());
+    assert_eq!(event["fields"]["character"], "ExampleCharacter");
+}
+
+#[test]
+fn the_examples_with_a_body() {
+    for (name, id, kind, severity, state, dedupe_key, title, body) in [
+        (
+            "food-low-event.json",
+            "a1b2:food:1",
+            "combat.food_low",
+            "warn",
+            "open",
+            "melvor-idle-2:ExampleCharacter:food",
+            "🍖 Example Food running low",
+            "18 left, gone in about 25 minutes (6:55 am).\n\nExampleCharacter · Fighting: Example Enemy",
+        ),
+        (
+            "food-out-event.json",
+            "a1b2:food_out:3",
+            "combat.food_out",
+            "error",
+            "open",
+            "melvor-idle-2:ExampleCharacter:food_out",
+            "🛑 No food left",
+            "Health 310 of 420.\n\nExampleCharacter · Fighting: Example Enemy",
+        ),
+        (
+            "food-resolved-event.json",
+            "a1b2:food_out:4",
+            "combat.food_out",
+            "error",
+            "resolved",
+            "melvor-idle-2:ExampleCharacter:food_out",
+            "✅ Example Food restocked",
+            "500 left.\n\nExampleCharacter · Fighting: Example Enemy",
+        ),
+    ] {
+        let data = &example(name)["data"];
+        let mut expected = json!({
+            "v": 1,
+            "id": id,
+            "service": "melvor-idle-2",
+            "kind": kind,
+            "severity": severity,
+            "state": state,
+            "dedupe_key": dedupe_key,
+            "title": title,
+            "body": body,
+            "fields": {},
+            "occurred_at": data["occurred_at"],
+        });
+        if state == "open" {
+            expected["expires_in_seconds"] = json!(7200);
+        }
+        assert_eq!(built(data), expected, "{name}");
+    }
 }
 
 #[test]

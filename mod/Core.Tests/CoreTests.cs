@@ -68,7 +68,7 @@ public class CoreTests
 
         Snapshot Fight(DateTimeOffset at, int quantity, DateTimeOffset? runsOutAt) =>
             new(at, "running", "ExampleCharacter", new ActionInfo("MelvorBase:Combat", "Example Enemy"),
-                new CombatInfo(310, 420, new Supply("MelvorBase:ExampleFood", quantity, runsOutAt), null, null),
+                new CombatInfo(310, 420, new Supply("MelvorBase:ExampleFood", quantity, runsOutAt, "Example Food"), null, null),
                 null, null, null);
 
         Snapshot Hunt(DateTimeOffset at, long quantity, DateTimeOffset? runsOutAt) =>
@@ -87,21 +87,23 @@ public class CoreTests
         IReadOnlyList<AlertEvent> opened = alerts.Update(Fight(At(6, 30), 18, At(6, 55)));
         Assert.Single(opened);
 
-        // Advance without gaps until 06:55:00: 0 left -> worsens to food:2 (error).
+        // Advance without gaps until 06:55:00: 0 left -> resolves food:2 and opens food_out:3 (error).
         for (DateTimeOffset t = At(6, 30, 20); t < At(6, 55); t = t.AddSeconds(20))
             Assert.Empty(alerts.Update(Fight(t, 10, At(6, 55))));
         IReadOnlyList<AlertEvent> worsened = alerts.Update(Fight(At(6, 55), 0, At(6, 55)));
-        Assert.Single(worsened);
+        Assert.Equal(2, worsened.Count);
+        Assert.Equal("resolved", worsened[0].State);
+        Assert.Equal("open", worsened[1].State);
 
-        // Advance until 07:02:00: restocked to 500 -> resolves food:3 (error).
+        // Advance until 07:02:00: restocked to 500 -> resolves food_out:4 (error).
         for (DateTimeOffset t = At(6, 55, 20); t < At(7, 2); t = t.AddSeconds(20))
             Assert.Empty(alerts.Update(Fight(t, 0, At(6, 55))));
         IReadOnlyList<AlertEvent> resolved = alerts.Update(Fight(At(7, 2), 500, null));
         Assert.Single(resolved);
 
-        // 08:10:00: death -> death:4.
+        // 08:10:00: death -> death:5.
         IReadOnlyList<AlertEvent> died = alerts.Died(
-            new Death(At(8, 10), "ExampleCharacter", "MelvorBase:ExampleHelmet", 1));
+            new Death(At(8, 10), "ExampleCharacter", "MelvorBase:ExampleHelmet", 1, "Example Helmet"));
         Assert.Single(died);
 
         // Advance without gaps to 08:24:40 while fighting, then hunt with traps over 45m for 5m to arm at 08:29:40.
@@ -110,21 +112,44 @@ public class CoreTests
         for (DateTimeOffset t = At(8, 24, 40); t <= At(8, 29, 40); t = t.AddSeconds(20))
             Assert.Empty(alerts.Update(Hunt(t, 600, t.AddHours(1))));
 
-        // 08:30:00: 20 traps left, runs out at 08:55:00 -> opens supply:5.
+        // 08:30:00: 20 traps left, runs out at 08:55:00 -> opens supply:6.
         IReadOnlyList<AlertEvent> supplyOpened = alerts.Update(Hunt(At(8, 30), 20, At(8, 55)));
         Assert.Single(supplyOpened);
 
-        // 08:32:00: restocked to 500, runs out at 18:57:00 -> resolves supply:6.
+        // 08:32:00: restocked to 500, runs out at 18:57:00 -> resolves supply:7.
         for (DateTimeOffset t = At(8, 30, 20); t < At(8, 32); t = t.AddSeconds(20))
             Assert.Empty(alerts.Update(Hunt(t, 20, At(8, 55))));
         IReadOnlyList<AlertEvent> supplyResolved = alerts.Update(Hunt(At(8, 32), 500, At(18, 57)));
         Assert.Single(supplyResolved);
 
+        // 08:33:00: Example Feed drops within 12h -> opens feed:8.
+        Assert.Empty(alerts.Update(Hunt(At(8, 32, 20), 500, At(18, 57))));
+        Assert.Empty(alerts.Update(Hunt(At(8, 32, 40), 500, At(18, 57))));
+        IReadOnlyList<AlertEvent> feedOpened = alerts.Update(Hunt(At(8, 33), 500, At(18, 57)) with
+        {
+            Ranching = new RanchingInfo(
+                6, false, At(8, 42),
+                new RanchingNeeds(0, 0, null, 0, 0, 0),
+                [new FeedSupply("MelvorBase:ExampleFeed", "Example Feed", 2640, 240, At(19, 33))])
+            {
+                FeedingInterval = TimeSpan.FromHours(1),
+            },
+        });
+        Assert.Single(feedOpened);
+
+        // 08:40:00: thieving death -> death:9.
+        IReadOnlyList<AlertEvent> thievingDied = alerts.Died(
+            new Death(At(8, 40), "ExampleCharacter", "MelvorBase:ExampleGloves", 1, "Example Gloves", DeathPlace.Thieving));
+        Assert.Single(thievingDied);
+
         AssertMatchesExample("food-low-event.json", opened[0]);
+        AssertMatchesExample("food-out-event.json", worsened[1]);
         AssertMatchesExample("food-resolved-event.json", resolved[0]);
         AssertMatchesExample("death-event.json", died[0]);
         AssertMatchesExample("supply-low-event.json", supplyOpened[0]);
         AssertMatchesExample("supply-resolved-event.json", supplyResolved[0]);
+        AssertMatchesExample("feed-low-event.json", feedOpened[0]);
+        AssertMatchesExample("thieving-death-event.json", thievingDied[0]);
     }
 
     static void AssertMatchesExample(string filename, AlertEvent actual)

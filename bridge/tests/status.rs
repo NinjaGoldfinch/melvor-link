@@ -72,9 +72,11 @@ fn line(text: &str, start: &str) -> Option<String> {
 
 const FULL: &str = "\
 \u{2764}\u{fe0f} Health: 310 of 420
+\u{2620}\u{fe0f} 240 kills an hour
+\u{1fa99} 14,250 gold an hour
 
 **Example Skill 62** \u{25b0}\u{25b0}\u{25b0}\u{25b0}\u{25b0}\u{25b0}\u{25b1}\u{25b1}\u{25b1}\u{25b1} 67%
-36,000 XP an hour, level 63 <t:1798479601:R>
+Level 63 <t:1798479601:R>. 36,000 XP an hour
 **Example Mastered Skill 99**
 12,000 XP an hour
 
@@ -98,7 +100,7 @@ fn the_example_in_full() {
             "title": "\u{2694}\u{fe0f} Fighting: Example Enemy",
             "description": FULL,
             "color": ORANGE,
-            "footer": { "text": "Last update from the game" },
+            "footer": { "text": "Last updated" },
             "timestamp": AT,
         })
     );
@@ -159,7 +161,7 @@ fn a_snapshot_with_nothing_to_show() {
             json!({
                 "description": "The game sent nothing that can be shown.",
                 "color": GREEN,
-                "footer": { "text": "Last update from the game" },
+                "footer": { "text": "Last updated" },
                 "timestamp": AT,
             })
         );
@@ -203,7 +205,7 @@ fn fresh_for_30_seconds_and_closed_after_2_minutes() {
         "title": "\u{1f4a4} The game is closed",
         "description": "Last seen <t:1798479001:R>\nLast activity: Fighting, Example Enemy",
         "color": GREY,
-        "footer": { "text": "Last update from the game" },
+        "footer": { "text": "Last updated" },
         "timestamp": AT,
     });
     assert_eq!(at(data(), false, 121), closed);
@@ -350,7 +352,7 @@ fn one_null_xp_value_is_not_the_cap() {
         data["action"]["skills"][0][key] = Value::Null;
         assert!(
             show(data)
-                .contains("\n**Example Skill 62**\n36,000 XP an hour, level 63 <t:1798479601:R>\n"),
+                .contains("\n**Example Skill 62**\nLevel 63 <t:1798479601:R>. 36,000 XP an hour\n"),
             "{key}"
         );
     }
@@ -371,7 +373,11 @@ fn the_second_line_of_a_skill() {
     assert_eq!(lines(json!(7), Value::Null, 5), "**S 5**\n7 XP an hour");
     assert_eq!(
         lines(Value::Null, next.clone(), 5),
-        "**S 5**\nlevel 6 <t:1798479601:R>"
+        "**S 5**\nLevel 6 <t:1798479601:R>"
+    );
+    assert_eq!(
+        lines(json!(7), next.clone(), 5),
+        "**S 5**\nLevel 6 <t:1798479601:R>. 7 XP an hour"
     );
     // The next level would pass the limit of a number.
     assert_eq!(
@@ -419,6 +425,90 @@ fn at_most_10_skills_in_their_order() {
     assert!(twelve.contains("\nand 2 more skills\n"));
     assert!(skills(11).contains("\nand 1 more skill\n"));
     assert!(!skills(10).contains("more skill"));
+}
+
+/// The lines of the two rates, outside a fight and in one, with no skill and no health.
+fn rates(actions: Value, gold: Value, fight: bool) -> String {
+    let mut data = json!({ "action": {} });
+    data["action"]["actions_per_hour"] = actions;
+    data["action"]["gold_per_hour"] = gold;
+    if fight {
+        data["combat"] = json!({});
+    }
+    let shown = answer(data);
+    let text = text(&shown, "description");
+    match text {
+        "The game sent nothing that can be shown." => String::new(),
+        text => text.to_owned(),
+    }
+}
+
+#[test]
+fn actions_or_kills_and_gold_an_hour() {
+    let actions = |count: &str| format!("\u{1f501} {count} an hour");
+    let kills = |count: &str| format!("\u{2620}\u{fe0f} {count} an hour");
+    let gold = |amount: &str| format!("\u{1fa99} {amount} gold an hour");
+    for (fight, many, one) in [
+        (false, actions("312 actions"), actions("1 action")),
+        (true, kills("312 kills"), kills("1 kill")),
+    ] {
+        let both = rates(json!(312), json!(14250), fight);
+        assert_eq!(both, format!("{many}\n{}", gold("14,250")));
+        assert_eq!(rates(json!(312), Value::Null, fight), many);
+        assert_eq!(rates(json!(1), Value::Null, fight), one);
+        for (value, amount) in [
+            (json!(14250), "14,250"),
+            (json!(1), "1"),
+            (json!(-1200), "-1,200"),
+            (json!(999_999_999_999_999_i64), "999,999,999,999,999"),
+            (json!(-999_999_999_999_999_i64), "-999,999,999,999,999"),
+        ] {
+            assert_eq!(rates(Value::Null, value, fight), gold(amount));
+        }
+        for nothing in [
+            Value::Null,
+            json!(0),
+            json!(1.5),
+            json!(312.0),
+            json!("312"),
+            json!(i64::MIN),
+            json!(u64::MAX),
+            json!(1_000_000_000_000_000_i64),
+            json!(-1_000_000_000_000_000_i64),
+        ] {
+            assert_eq!(
+                rates(nothing.clone(), nothing.clone(), fight),
+                "",
+                "{nothing}"
+            );
+        }
+        assert_eq!(rates(json!(-1), Value::Null, fight), "");
+        assert_eq!(rates(json!(i64::MAX), json!(i64::MAX), fight), "");
+    }
+}
+
+#[test]
+fn the_rates_stand_below_the_skills_or_the_health() {
+    let mut data = data();
+    data["action"]["actions_per_hour"] = json!(48);
+    data["action"]["gold_per_hour"] = json!(-1200);
+    let fight = FULL
+        .replace("240 kills", "48 kills")
+        .replace("14,250 gold", "-1,200 gold");
+    assert_eq!(show(data.clone()), fight);
+
+    data["combat"] = Value::Null;
+    let text = show(data);
+    assert!(text.contains(
+        "\n12,000 XP an hour\n\u{1f501} 48 actions an hour\n\u{1fa99} -1,200 gold an hour\n\n"
+    ));
+    // An older mod sends neither.
+    let mut old = self::data();
+    let action = old["action"].as_object_mut().unwrap();
+    action.remove("actions_per_hour");
+    action.remove("gold_per_hour");
+    let text = show(old);
+    assert!(!text.contains("\u{1fa99}") && !text.contains("\u{2620}"));
 }
 
 #[test]
@@ -607,7 +697,7 @@ fn farm_ranch_and_bank_with_parts_missing() {
 
 #[test]
 fn empty_lines_only_between_the_parts() {
-    for combination in 0..128_u32 {
+    for combination in 0..256_u32 {
         let has = |part: u32| combination & (1 << part) != 0;
         for fight in [false, true] {
             let mut data = json!({ "character": "c", "action": {} });
@@ -619,6 +709,10 @@ fn empty_lines_only_between_the_parts() {
             }
             if has(2) {
                 data["action"]["skills"] = json!([{ "name": "S", "level": 1 }]);
+            }
+            if has(7) {
+                data["action"]["actions_per_hour"] = json!(2);
+                data["action"]["gold_per_hour"] = json!(3);
             }
             if has(3) {
                 data["action"]["supplies"] = json!([{ "id": "a", "quantity": 1 }]);
@@ -639,12 +733,23 @@ fn empty_lines_only_between_the_parts() {
                     "No news from the game for 31 seconds. This is the last it sent.",
                 ]);
             }
+            let mut health = Vec::new();
+            let mut skills = Vec::new();
             if fight && has(1) {
-                parts.push(vec!["\u{2764}\u{fe0f} Health: 1 of 2"]);
+                health.push("\u{2764}\u{fe0f} Health: 1 of 2");
             }
             if has(2) {
-                parts.push(vec!["**S 1**"]);
+                skills.push("**S 1**");
             }
+            if has(7) && fight {
+                health.extend([
+                    "\u{2620}\u{fe0f} 2 kills an hour",
+                    "\u{1fa99} 3 gold an hour",
+                ]);
+            } else if has(7) {
+                skills.extend(["\u{1f501} 2 actions an hour", "\u{1fa99} 3 gold an hour"]);
+            }
+            parts.extend([health, skills]);
             let mut rest = Vec::new();
             if has(3) && fight {
                 parts.push(vec!["**Runs out first**", "\u{1f4e6} a: 1 left"]);
@@ -834,6 +939,11 @@ fn every_value_missing_or_absurd() {
     hunting["action"]["skill_id"] = json!("MelvorBase:Hunting");
     hunting["action"]["skills"][0]["id"] = json!("MelvorBase:Hunting");
     hunting["combat"] = Value::Null;
+    let rated = |mut data: Value| {
+        data["action"]["actions_per_hour"] = json!(312);
+        data["action"]["gold_per_hour"] = json!(14250);
+        data
+    };
     let absurd = [
         Value::Null,
         json!(true),
@@ -851,6 +961,8 @@ fn every_value_missing_or_absurd() {
         json!(1_000_000_000_000_000_u64),
     ];
     let check = |data: Value, what: &str| {
+        // Gold can be below 0.
+        let gold_below_0 = data.pointer("/action/gold_per_hour") == Some(&json!(-1));
         // A null after it: what is kept of it.
         let after = through_players(&[data.clone(), Value::Null]);
         let shown = through_players(&[data]);
@@ -867,14 +979,17 @@ fn every_value_missing_or_absurd() {
                 rest.as_object_mut().unwrap().remove("timestamp");
                 rest.as_object_mut().unwrap().remove("color");
                 // Numbers are shown with separators, which would hide one from the search.
-                let plain = rest.to_string().replace(',', "");
+                let mut plain = rest.to_string().replace(',', "");
+                if gold_below_0 {
+                    plain = plain.replace("-1 gold an hour", "");
+                }
                 for shown in ["18446744", "9223372", "1000000000000000", "-1"] {
                     assert!(!plain.contains(shown), "{what}: {embed}");
                 }
             }
         }
     };
-    for base in [data(), hunting] {
+    for base in [rated(data()), rated(hunting)] {
         let mut all = Vec::new();
         pointers(&base, "", &mut all);
         for pointer in &all {
@@ -953,7 +1068,7 @@ fn a_line_without_its_values_is_left_out() {
     for data in [huge, nothing] {
         let text = show(data);
         assert!(!text.contains('%'));
-        assert!(text.contains("XP an hour, level 63 <t:"));
+        assert!(text.contains("Level 63 <t:1798479601:R>. 36,000 XP an hour"));
     }
 }
 
@@ -989,6 +1104,7 @@ fn the_longest_answer_fits() {
             "character": name,
             "action": {
                 "skill_id": name, "target": name, "skills": vec![skill; 12],
+                "actions_per_hour": most, "gold_per_hour": -999_999_999_999_999_i64,
                 "supplies": [supply("i")],
             },
             "combat": {
@@ -1006,7 +1122,10 @@ fn the_longest_answer_fits() {
         assert!(text.starts_with("No news"));
         let count = |start: &str| text.lines().filter(|l| l.starts_with(start)).count();
         assert_eq!(count("**"), 11);
-        assert_eq!(count("999,999,999,999,999 XP"), 10);
+        assert_eq!(count("Level 999,999,999,999,999 <t:"), 10);
+        assert_eq!(count("\u{1f501} 999,999,999,999,999 actions"), 0);
+        assert_eq!(count("\u{2620}\u{fe0f} 999,999,999,999,999 kills"), 1);
+        assert_eq!(count("\u{1fa99} -999,999,999,999,999 gold"), 1);
         assert!(text.contains("\nand 2 more skills\n\n**Runs out first**\n"));
         assert_eq!(
             count("\u{1f356}") + count("\u{1f3f9}") + count("\u{1f52e}"),

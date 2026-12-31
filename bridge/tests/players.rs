@@ -100,7 +100,7 @@ fn only_the_owners_alerts_reach_the_hub() {
     players.ended(mine, at(9001));
     let events = players.tick(at(9301));
     assert_eq!(events.len(), 1);
-    assert_eq!(events[0].title, "The game is gone");
+    assert_eq!(events[0].title, "\u{1f4a4} The game is gone");
     assert!(snap(&mut players, again, 9302, snapshot("t3")).is_empty());
     assert!(players.tick(at(9600)).is_empty());
 }

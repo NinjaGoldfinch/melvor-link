@@ -16,6 +16,11 @@ Statuses are as in docs/DESIGN.md. The numbers in task 1 are **Proposed**: they 
 - [x] Open alerts expire at the hub after 2 hours and the bridge renews them, so that a restart leaves none behind
 - [x] The mods' reconnects are spread over 4 to 8 seconds, and the log says when the bridge restarts
 - [x] The mod has a release zip of its own, from `mod-v*` tags, with its own changelog and an announcement in Discord
+- [x] The bridge passes an alert's `body` on to `ninja-notify`, words its own alerts, and `/status` has the next level first and lines for actions or kills and gold an hour
+- [x] Every alert has clear wording in `body`, and `food_out`, `ammo_out`, `runes_out`, `wine_out` and `bank_full` open with their own `dedupe_key`
+- [x] Idle stop reasons (`stopped`), ranching needs and feed warnings (`ranching.needs`, `ranching.feed`, `feed`, `feed_out`), and full-bank lost items (`bank.lost`, `bank_lost`)
+- [x] Activity deaths and food (`activity.death`, `activity.food_out`), bait (`bait_out`), the bonfire (`bonfire`), failed automatic farming (`farm_failing`), the grain mill (`mill`) and slayer tasks (`slayer_done`)
+- [x] The mod sends actions or kills an hour and gold an hour (`action.actions_per_hour`, `action.gold_per_hour`); not yet tried in the game
 
 ## 1. Mod: alerts
 
@@ -25,7 +30,7 @@ The mod decides when something needs the owner, and writes each alert to its log
 
 - [x] `mod/Core` has one class that takes each snapshot, after its times are filled in, and returns the alerts that changed. It also takes a death, which comes from an event and not from a snapshot.
 - [x] An alert is a `ninja-contract` v1 event, as in `contract/examples`. The plugin logs it as one line, `alert ` and its JSON. Core does not know where alerts go.
-- [x] Each alert says once that it opened and once that it resolved. When it gets worse it is sent once more, open, with the same `dedupe_key` and the higher severity.
+- [x] Each alert says once that it opened and once that it resolved. When it gets worse, the low alert resolves and a separate worse alert opens with its own `dedupe_key` and higher severity.
 - [x] `dedupe_key` is `melvor-idle-2:<character>:<name>`, with the name from the table. No alert is `critical` and none sets `needs_action`: those are for servers.
 - [x] Every number below is in one settings record with these defaults. A settings file comes in task 2.
 - [x] `LowSupply` goes when nothing uses it.
@@ -34,17 +39,30 @@ The mod decides when something needs the owner, and writes each alert to its log
 
 | Name | Opens | Resolves | Severity |
 |---|---|---|---|
-| `food` | In combat: `runs_out_at` is within 30 minutes, or 10 or fewer are left. None left or none selected is worse | More than 45 minutes and more than 15 left, or the fight ends | `warn`, then `error` |
-| `ammo` | In combat with a weapon that needs it: the same. A quantity of 0 is none left | The same | `warn`, then `error` |
-| `runes` | In combat with a spell: the rune that runs out first is within 30 minutes. Too few for one cast is worse | More than 45 minutes, or the fight or the spell ends | `warn`, then `error` |
-| `supply` | An armed item in `action.supplies` (over 45 minutes for 5 minutes) is within 30 minutes | More than 45 minutes, no longer listed, or the action stops or changes `skill_id` or `target` | `warn` |
-| `idle` | No action for 10 seconds, after one was seen active | An action starts | `warn` |
+| `food` | In combat: `runs_out_at` is within 30 minutes, or 10 or fewer are left | More than 45 minutes and more than 15 left, or the fight ends | `warn` |
+| `food_out` | In combat: none left or none selected; or in thieving/agility: selected `action.food` reaches 0 after being above 0 on the same skill and target | More than 45 minutes and more than 15 left (combat), any `action.food` above 0 (activity), or the fight/activity ends | `error` |
+| `ammo` | In combat with a weapon that needs it: `runs_out_at` is within 30 minutes, or 10 or fewer are left | More than 45 minutes and more than 15 left, no ammo needed, or the fight ends | `warn` |
+| `ammo_out` | In combat with a weapon that needs it: 0 left | More than 45 minutes and more than 15 left, no ammo needed, or the fight ends | `error` |
+| `runes` | In combat with a spell: the rune that runs out first is within 30 minutes | More than 45 minutes, or the fight or the spell ends | `warn` |
+| `runes_out` | In combat with a spell: too few of a rune for one cast | More than 45 minutes and every rune castable, or the fight or the spell ends | `error` |
+| `supply` | An armed item in `action.supplies` (over 45 minutes for 5 minutes) is within 30 minutes | More than 45 minutes, no longer listed, or the action stops (with `has run out` when a reason entry names that item) or changes `skill_id` or `target` | `warn` |
+| `bait_out` | Fishing or hunting: selected `action.bait` reaches 0 after being above 0 on the same skill and target | Any `action.bait` above 0, or the skill/target changes, stops, or a fight runs | `info` |
+| `idle` | No action for 10 seconds, after one was seen active; title gives the stop reason when known | An action starts | `warn` |
 | `farming` | A plot has been ready for 60 seconds | None is ready | `info` |
-| `wine` | An automation's item runs out within 12 hours. None left is worse | More than 18 hours, or nothing uses it | `info`, then `warn` |
-| `ranching` | Attention has been needed for 5 minutes without a break | It is not needed | `info` |
-| `bank` | 5 or fewer free slots. None free is worse | More than 8 free slots | `info`, then `warn` |
+| `wine` | An automation's item runs out within 12 hours | More than 18 hours, or nothing uses it | `info` |
+| `wine_out` | An automation's item has none left or has `runs_out_at` at or before now / null while empty plots remain | More than 18 hours, or nothing uses it | `warn` |
+| `farm_failing` | An entry in `farming.failing` for 60 seconds without a break while `wine_out` is not open | `farming.failing` is empty | `warn` |
+| `mill` | `farming.mill` was active on the same recipe and is now off and cannot run | Active, can run again, or another/no recipe | `info` |
+| `bonfire` | `bonfire` is burning and `runs_out_at` is within 30 minutes | Over 45 minutes, paused, or gone out | `info` |
+| `ranching` | Attention has been needed for 5 minutes without a break; body lists each present need | It is not needed | `info` |
+| `feed` | A feed in `ranching.feed` runs out within 12 hours (`wine_open_hours`) | More than 18 hours (`wine_resolve_hours`), no longer listed, or `per_feeding` is 0 | `info` |
+| `feed_out` | A feed in `ranching.feed` has `quantity` below `per_feeding` (`per_feeding > 0`) | More than 18 hours (`wine_resolve_hours`) and enough for a feeding, no longer listed, or `per_feeding` is 0 | `warn` |
+| `bank` | 5 or fewer free slots (above 0) | More than 8 free slots | `info` |
+| `bank_full` | 0 free slots; body includes `Lost:` if items were lost by then | More than 8 free slots | `warn` |
+| `bank_lost` | Untold item appears in `bank.lost` while `bank_full` is open and the bank is full | Resolves with `bank_full` when more than 8 slots are free | `warn` |
 
-- **Death** is one event with no `dedupe_key`, of severity `error`, that says what was lost.
+- **Death** (`combat.death`, or `activity.death` while thieving or on an agility course) is one event with no `dedupe_key` and no `state`, of severity `error`, that says what was lost.
+- **Slayer task** (`combat.slayer_done`) is one `info` event with no `dedupe_key` and no `state` when a task finishes with auto slayer off, naming the completed task and the next task if one is set.
 
 **Rules**
 

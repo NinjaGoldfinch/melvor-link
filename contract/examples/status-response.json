@@ -42,7 +42,11 @@
           "quantity": 9000,
           "runs_out_at": "2026-12-29T16:30:01+13:00"
         }
-      ]
+      ],
+      "food": null,
+      "bait": null,
+      "actions_per_hour": 240,
+      "gold_per_hour": 14250
     },
     "combat": {
       "hp": 310, "max_hp": 420,
@@ -53,16 +57,29 @@
         "runes": [
           { "id": "MelvorBase:ExampleAirRune", "per_cast": 4, "quantity": 2000, "runs_out_at": "2026-12-29T06:50:01+13:00", "name": "Example Air Rune" },
           { "id": "MelvorBase:ExampleMindRune", "per_cast": 1, "quantity": 1500, "runs_out_at": "2026-12-29T07:30:01+13:00", "name": "Example Mind Rune" }
-        ]
+        ],
+        "name": "Example Spell"
       }
     },
     "farming": {
       "ready": 2, "growing": 4, "giving_bonus": 1, "empty": 0, "next_ready_at": "2026-12-29T07:10:00+13:00",
       "automation_items": [
         { "id": "MelvorBase:ExampleWine", "quantity": 120, "runs_out_at": "2026-12-30T06:30:01+13:00", "name": "Example Wine" }
+      ],
+      "failing": [
+        { "what": "plant", "id": "MelvorBase:ExampleCrop", "name": "Example Crop" }
+      ],
+      "mill": { "active": true, "can_run": true, "name": "Example Flour" }
+    },
+    "ranching": {
+      "animals": 6, "needs_attention": false, "next_feeding_at": "2026-12-29T06:42:00+13:00",
+      "needs": { "pets": 0, "repairs": 0, "lowest_maintenance": null, "hungry": 0, "unhappy": 0, "unsatisfied": 0 },
+      "feed": [
+        { "id": "MelvorBase:ExampleFeed", "name": "Example Feed", "quantity": 2640, "per_feeding": 240, "runs_out_at": "2026-12-29T16:42:00+13:00" }
       ]
     },
-    "ranching": { "animals": 6, "needs_attention": false, "next_feeding_at": "2026-12-29T06:42:00+13:00" },
-    "bank": { "used": 180, "max": 200 }
+    "bank": { "used": 180, "max": 200, "lost": [] },
+    "stopped": null,
+    "bonfire": { "burning": true, "runs_out_at": "2026-12-29T07:40:01+13:00" }
   }
 }
