@@ -34,7 +34,10 @@ The plugin compiles against three DLLs in `/opt/melvor-refs`: a reference copy o
 
 `mod-release.yml` makes the mod's release. Its build job runs on `ngf-ci-ca1`, for a `mod-v*` tag and for a pull request that touches what the mod's release is made of, which publishes nothing. For a tag only, its `release` and `announce` jobs run on the `proxmox` runner.
 
-Keep this repository private. A public one would let a stranger's pull request run code on a runner. [docs/PLAN.md](docs/PLAN.md#later) has what must come first.
+Both runners are the owner's own machines, and a pull request can change the workflow it runs. So while the repository is public, two things outside it must stay as they are:
+
+- On GitHub, under Settings, Actions, General: "Require approval for all external contributors". Approving a run means running that person's code on `ngf-ci-ca1`, which also builds the mod's releases. Read the whole change first, above all workflows, scripts, build files and new packages.
+- On `ngf-ci-home`, the machine behind the label `proxmox`: a guard that runs before each job of this repository's runner. It lets through `v*` and `mod-v*` tags and a deploy started from `main`, and stops every other job. [docs/DESIGN.md](docs/DESIGN.md#release-and-deploy) has how.
 
 ## Installing on the PC
 
