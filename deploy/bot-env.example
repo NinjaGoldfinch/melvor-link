@@ -1,0 +1,20 @@
+# The bot's settings on the server. The real file is /etc/melvor-bot/env, owned by root:root, mode 0600.
+# systemd reads it; the bot never opens it.
+#
+# Add the lines with the commands of "The bot, once" in deploy/README.md, which keep the tokens off the
+# screen and out of the command line. A value here is in angle brackets: replace it, brackets included, and
+# remove the `#`.
+#
+# A token is 32 to 1024 letters, digits and -._~+/= and the two must differ.
+# An optional variable is left out, not left empty: the bot refuses an empty value.
+
+#MELVOR_BOT_DISCORD_TOKEN=<the bot token of the bot's own Discord application>
+#MELVOR_BOT_CHANNEL=<the channel's id>
+#MELVOR_BOT_CARD_URL=http://127.0.0.1:8791/card
+#MELVOR_BOT_CARD_TOKEN=<the same as MELVOR_BRIDGE_CARD_TOKEN in the bridge's file>
+
+# Leave this one out on the server. The deploy asks for the health answer on port 8792 of loopback and
+# nowhere else, so another value makes every deploy fail.
+#MELVOR_BOT_LISTEN=<a loopback address and a port>
+
+# STATE_DIRECTORY is not set here: systemd sets it, from StateDirectory= in the unit.

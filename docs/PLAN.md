@@ -114,6 +114,15 @@ v0.1.0 was released and deployed on 2026-12-30, with the unit on the server inst
 - [x] `deploy.yml`: the owner puts one release on the server by hand
 - [x] `deploy/`: the unit, an example environment file and the owner's instructions
 
+## Release and deploy the bridge and the bot
+
+- [x] `release.yml`: one `v*` tag builds both programs and publishes one release, `Bridge and bot <version>`, with written notes from `bot/CHANGELOG.md` and `bridge/CHANGELOG.md`
+- [x] `deploy.yml`: `prod` puts the bridge on the server and `prod-bot` the bot, each by itself, and a first deploy of the bot is announced in Discord
+- [x] `deploy/`: the bot's unit, example environment file and the owner's instructions
+- [ ] The owner: `musl-tools` and `jq` on `ngf-ci-ca1`, then [The bot, once](../deploy/README.md#the-bot-once)
+- [ ] The first tag and the first deploys, the bridge's first
+- [ ] The test: the card appears in the channel once; while a skill runs it changes about once a minute, and within about 10 seconds when the activity changes; with the game closed it says so after about 2 minutes and then stays; after a restart of the bot the same message goes on, and after the message is deleted a new one appears; a deploy of the bot alone posts its changes and nothing of the bridge's, and a deploy of the bridge posts nothing; during the bot's deploy `MelvorModLoader.log` shows no lost connection
+
 ## 4. Set it up (the owner, no agent)
 
 - [x] `ninja-notify` has a token for the bridge and a route for `melvor-idle-2`, with a Discord channel and an ntfy topic of its own
@@ -133,7 +142,7 @@ Every alert goes to Discord. Only `warn` and `error` also go to the phone, so fa
 One message in a channel that shows the owner's status and is kept up to date.
 
 - [x] The bridge gives the owner's card to a program on the same server: `GET /card` on a loopback listener of its own, with a token of its own ([docs/DESIGN.md](DESIGN.md#the-card))
-- [x] A Discord bot, a second program (`melvor-bot`), keeps one message up to date from it ([docs/DESIGN.md](DESIGN.md#the-bot)). Not yet tried against Discord; it has no unit and no release yet
+- [x] A Discord bot, a second program (`melvor-bot`), keeps one message up to date from it ([docs/DESIGN.md](DESIGN.md#the-bot)). Not yet tried against Discord
 - [ ] The owner sets up the bot and its tokens, and checks that the tunnel does not reach the card
 
 ## Later
