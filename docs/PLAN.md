@@ -20,6 +20,7 @@ Statuses are as in docs/DESIGN.md. The numbers in task 1 are **Proposed**: they 
 - [x] Every alert has clear wording in `body`, and `food_out`, `ammo_out`, `runes_out`, `wine_out` and `bank_full` open with their own `dedupe_key`
 - [x] Idle stop reasons (`stopped`), ranching needs and feed warnings (`ranching.needs`, `ranching.feed`, `feed`, `feed_out`), and full-bank lost items (`bank.lost`, `bank_lost`)
 - [x] Activity deaths and food (`activity.death`, `activity.food_out`), bait (`bait_out`), the bonfire (`bonfire`), failed automatic farming (`farm_failing`), the grain mill (`mill`) and slayer tasks (`slayer_done`)
+- [x] The mod sends actions or kills an hour and gold an hour (`action.actions_per_hour`, `action.gold_per_hour`); not yet tried in the game
 
 ## 1. Mod: alerts
 

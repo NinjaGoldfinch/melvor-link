@@ -496,7 +496,10 @@ Level 71 <t:1798497001:R>. 6,060 XP an hour
 #[test]
 fn an_old_mods_snapshot_in_full() {
     let mut data = example("snapshot.json")["data"].clone();
-    data["action"].as_object_mut().unwrap().remove("supplies");
+    let action = data["action"].as_object_mut().unwrap();
+    for key in ["supplies", "actions_per_hour", "gold_per_hour"] {
+        action.remove(key);
+    }
     for pointer in [
         "/combat/food",
         "/combat/ammo",

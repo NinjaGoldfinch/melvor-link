@@ -72,6 +72,8 @@ fn line(text: &str, start: &str) -> Option<String> {
 
 const FULL: &str = "\
 \u{2764}\u{fe0f} Health: 310 of 420
+\u{2620}\u{fe0f} 240 kills an hour
+\u{1fa99} 14,250 gold an hour
 
 **Example Skill 62** \u{25b0}\u{25b0}\u{25b0}\u{25b0}\u{25b0}\u{25b0}\u{25b1}\u{25b1}\u{25b1}\u{25b1} 67%
 Level 63 <t:1798479601:R>. 36,000 XP an hour
@@ -490,10 +492,9 @@ fn the_rates_stand_below_the_skills_or_the_health() {
     let mut data = data();
     data["action"]["actions_per_hour"] = json!(48);
     data["action"]["gold_per_hour"] = json!(-1200);
-    let fight = FULL.replace(
-        "310 of 420\n",
-        "310 of 420\n\u{2620}\u{fe0f} 48 kills an hour\n\u{1fa99} -1,200 gold an hour\n",
-    );
+    let fight = FULL
+        .replace("240 kills", "48 kills")
+        .replace("14,250 gold", "-1,200 gold");
     assert_eq!(show(data.clone()), fight);
 
     data["combat"] = Value::Null;
@@ -501,8 +502,13 @@ fn the_rates_stand_below_the_skills_or_the_health() {
     assert!(text.contains(
         "\n12,000 XP an hour\n\u{1f501} 48 actions an hour\n\u{1fa99} -1,200 gold an hour\n\n"
     ));
-    // Today's mod sends neither.
-    assert!(!show(self::data()).contains("\u{1fa99}"));
+    // An older mod sends neither.
+    let mut old = self::data();
+    let action = old["action"].as_object_mut().unwrap();
+    action.remove("actions_per_hour");
+    action.remove("gold_per_hour");
+    let text = show(old);
+    assert!(!text.contains("\u{1fa99}") && !text.contains("\u{2620}"));
 }
 
 #[test]

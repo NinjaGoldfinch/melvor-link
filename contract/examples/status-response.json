@@ -44,7 +44,9 @@
         }
       ],
       "food": null,
-      "bait": null
+      "bait": null,
+      "actions_per_hour": 240,
+      "gold_per_hour": 14250
     },
     "combat": {
       "hp": 310, "max_hp": 420,
