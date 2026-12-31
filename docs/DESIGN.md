@@ -6,6 +6,8 @@ Statuses: **Agreed** (the owner said so), **Proposed** (recommended, not confirm
 
 - **Agreed:** a C# mod for Melvor Idle 2 connects out over a WebSocket. A backend speaks to Discord. Alerts: death, low food or ammo, idle, farming, ranching, bank. Status on request.
 - **Agreed:** all of it is built in the factory.
+- **Proposed:** a second program, `melvor-bot` in `bot/`, keeps a card with the owner's status in one message in a channel ([The bot](#the-bot)). It has a Discord application of its own and asks the bridge for the card, so the bridge holds no bot token.
+- **Agreed** (the owner, 2026-12-31): the bridge and the bot have one version, in `[workspace.package]` in the root `Cargo.toml`.
 - **Proposed:** the backend is a small Rust bridge. It sends alerts to `ninja-notify`'s `POST /v1/events` and has its own Discord application for `/status`, which shows each player their own game ([Status in Discord](#status-in-discord)). The command is `/status` and each player gets it: both are the owner's choices. The hub's bot overwrites the whole command list of its own application, so the two must not share one.
 - **Proposed:** the address is a setting with no built-in value. The one in use since 2026-12-30 is a `wss://` address that a Cloudflare Tunnel passes to `127.0.0.1:8790` on the server. Port 8765 is the factory's web UI, which an SSH tunnel also opens on the PC.
 - **Proposed:** the mod sends a token in its first message, and the bridge refuses a browser's `Origin`.
@@ -191,7 +193,7 @@ What is said below under "What it sends to the hub" and "The same alert, and a g
 
 ### Connections
 
-- The WebSocket is at `/`. `GET /healthz` answers JSON, `{"ok":true,"version":"0.4.0"}`, with the bridge's version. With the Discord settings there is also `POST /discord` ([Status in Discord](#status-in-discord)), the only thing on this listener that shows anything of a snapshot over HTTP, and only in an answer to a request that Discord signed. There is no other route on it. [The card](#the-card) has a listener of its own.
+- The WebSocket is at `/`. `GET /healthz` answers JSON, `{"ok":true,"version":"0.5.0"}`, with the bridge's version. With the Discord settings there is also `POST /discord` ([Status in Discord](#status-in-discord)), the only thing on this listener that shows anything of a snapshot over HTTP, and only in an answer to a request that Discord signed. There is no other route on it. [The card](#the-card) has a listener of its own.
 - An `Origin` header gets 403. 16 connections may be without a good `hello`; the next gets 503.
 - The HTTP part has 10 seconds, at most 16 KB of headers and no keep-alive, and at most 64 connections are in it. More wait in the system's queue.
 - The `hello` (`v` 1, text, at most 4 KB) must come within 10 seconds of the upgrade. Anything else, or too slow, is closed with 1002; a wrong token with 1008; a replaced mod of the same player with 1000; a player with too many connections with 1013; a stopping bridge with 1001. After a close the bridge reads and drops for at most 5 seconds.
@@ -293,7 +295,7 @@ Assumed, not read: which unit a "character" of those limits is (the bridge count
 
 ### The card
 
-**Proposed.** A second program on the same server, a Discord bot, is to keep one message in a channel up to date with the owner's status. The bridge gives it the finished embed, so the layout stays in one place, `bridge/src/status.rs`.
+**Proposed.** A second program on the same server, [the bot](#the-bot), keeps one message in a channel up to date with the owner's status. The bridge gives it the finished embed, so the layout stays in one place, `bridge/src/status.rs`.
 
 The card is on when `MELVOR_BRIDGE_CARD_TOKEN` is set. `GET /card` with `Authorization: Bearer <token>`, on the listener of `MELVOR_BRIDGE_CARD_LISTEN`, is answered:
 
@@ -317,6 +319,68 @@ It is a listener of its own, and not a route, because:
 
 - The Cloudflare Tunnel passes the internet to the first listener, so on that one `/card` is 404. The tunnel must never be pointed at the card's address. Its configuration is outside this repository, so checking it is the owner's.
 - The program has to call Discord and holds a bot token. The bridge calls nothing outside the server and holds no bot token, and it stays so.
+
+### The bot
+
+**Proposed.** `melvor-bot` asks the bridge for [the card](#the-card) and keeps one message in one channel equal to it. It is a client of Discord's HTTP API only: no gateway, no command and no reading of messages. So Discord shows it as offline, which is accepted.
+
+Settings, from the environment only, with the bridge's rules; an error names the variable and never its value:
+
+| Variable | What it is |
+|---|---|
+| `MELVOR_BOT_DISCORD_TOKEN` | Required. The bot token, a secret, with the rule of the bridge's tokens |
+| `MELVOR_BOT_CHANNEL` | Required. The channel's id: 1 to 20 digits, above 0, fits 64 bits, no leading zero |
+| `MELVOR_BOT_CARD_URL` | Required. `http://`, a loopback IP address, a port and a path, as `http://127.0.0.1:8791/card` |
+| `MELVOR_BOT_CARD_TOKEN` | Required. The same as `MELVOR_BRIDGE_CARD_TOKEN`, and not the bot token |
+| `MELVOR_BOT_LISTEN` | Default `127.0.0.1:8792`. Loopback only |
+| `STATE_DIRECTORY` | Required, set by systemd. One absolute path |
+
+The card:
+
+- The bridge is asked every 5 seconds, with 5 seconds for each request. A 204, an error or no answer leaves the card as it is. The card shows when it was last updated, so an old one can be told.
+- What the bridge gives is checked: at most 16 KB, a JSON object that is not empty, and only `author` (its `name`), `title`, `description`, `color` (0 to 0xFFFFFF), `footer` (its `text`) and `timestamp`, each of the right type. What goes to Discord is built from the checked card, never from the bytes.
+- An edit goes out when the card differs from the last one Discord took: at once for another title or colour, but never within 5 seconds of the last edit, else at most once every 60 seconds. An equal card is never sent, so a closed game causes no edits. A connected game with no news has a text that says how long, so it can cause an edit about once a minute.
+- One request to Discord at a time, always with the newest card. Nothing queues. At least 1 second passes between an answer and the next request, whatever else is decided.
+- Every message has only `embeds` with the one embed, and `allowed_mentions` `{"parse":[]}`. A new one also has a random `nonce` of 24 hex characters and `enforce_nonce`. The same nonce is used until the message's id is known. Without a random number no message is made.
+
+The message's id:
+
+- It is kept with the channel's id in `message.json` in `STATE_DIRECTORY`, written to a temporary file, synced and renamed. A file that is missing, broken, over 1 KB or for another channel means that a new message is made. If the folder cannot be written, or something that is not a readable regular file is in that place, the program does not start: it would otherwise post a new message at every start. If a later save fails, the id is used from memory and the save tried again every 60 seconds.
+- An id from Discord or from the file has the channel's rule, so nothing else gets into a path.
+- At most one new message every 10 minutes, counted from the last one made in this run.
+
+Answers, for each request. Lines for the same fault (what was tried and the status) come at most every 10 minutes, and no line holds a token, the card, a text of Discord's or an error's text.
+
+| Answer | What follows |
+|---|---|
+| 404 with code 10008 to an edit | A new message is made |
+| 401, 403, any other 404 | The next attempt after 10 minutes |
+| 429 | After `Retry-After`, at least 1 second and at most 1 hour. Without one that is digits with an optional decimal part: 60 seconds |
+| Another 4xx | That card is dropped, and the next different one tried after 60 seconds at the earliest |
+| 5xx, 3xx, a timeout, a lost connection | After 5, 10, 20, 40 and then every 60 seconds. What the message shows is then not known, so the newest card goes out even if it equals the last one taken |
+| A 2xx to a new message without a usable id | The next attempt after 10 minutes. After the second in one run, no further message until a restart |
+
+A new message whose outcome is not known (sent, and a 5xx, a broken answer or none) is tried with the same nonce on those pauses for 2 minutes, then at most once every 10 minutes, and after six of those at most once an hour, until Discord gives a definite answer. A request that never left (the name lookup, the connection or the TLS handshake failed) does not count. A repeated nonce gives back the first message with its first card, so when the card has changed since, an edit follows.
+
+The connection and the program:
+
+- `discord.com` and `/api/v10` are fixed in the code. HTTPS with the normal certificate checks against the roots of the `webpki-roots` crate, no redirect followed, no proxy, 10 seconds for each request, at most 64 KB of an answer. The `User-Agent` is `DiscordBot (https://github.com/NinjaGoldfinch/melvor-link, <version>)`.
+- `GET /healthz` answers as the bridge's does, from the start on, and depends on neither Discord nor the bridge: a deploy would otherwise be rolled back whenever Discord is down.
+- SIGTERM ends it within 5 seconds. A request under way may finish.
+- The settings, `Log` and the HTTP limits are written again in small form. A shared crate would have meant changing the bridge, and depending on the bridge would bring its whole tree.
+
+Read in Discord's documentation on 2026-12-31, not tried against Discord: `POST /channels/{channel}/messages` makes a message and `PATCH /channels/{channel}/messages/{message}` edits one of the bot's own, and both answer with it; with a `nonce` of at most 25 characters and `enforce_nonce`, a second POST with the same nonce within a few minutes gives back the first message and makes none; a `User-Agent` of the form `DiscordBot (<url>, <version>)` is required; a 429 comes with `Retry-After` in seconds, and rate limits must not be written into a program; more than 10,000 answers of 401, 403 or 429 within 10 minutes block the server's IP address.
+
+Assumed, not read: that a deleted message is answered with 404 and code 10008 (taken from the text of the bot's task), that `nonce` behaves as described for as long as the retries above need, that an answer's head stays under 8 KB and its body under 64 KB, and that `Retry-After` is digits with an optional decimal part.
+
+Accepted limits of the bot:
+
+- Discord knows a nonce for a few minutes only. If the answers to a new message stay lost for longer, or the program is killed between the POST and keeping the id, a second message can be made.
+- A program that fails at every start, between a POST and keeping its id, posts a message at each start. The bot's unit, a later task, should limit restarts.
+- A program on the server that listens on the card's port while the bridge is down gets the card's token, and can make the bot post a made-up card in a channel that everybody in it sees, within the six keys and with no mention.
+- The trusted roots are those of the `webpki-roots` version in the build. If Discord moves to a newer root, the bot cannot connect until the crate is raised and the bot released.
+- Discord's block is for the server's IP address, and would stop the hub's messages too (read in `ninja-notify`'s architecture document: the hub sends to Discord from the same server). The pauses, the bound on new messages and the 1 second between requests keep the bot far from it.
+- The card is seen by everybody in the channel, unlike an answer to `/status`. The bot token and the card's token are both in this program's memory, and it reaches the internet.
 
 ### What it sends to the hub
 
@@ -431,7 +495,7 @@ Read in `ninja-notify`'s code (commit 5bbcad2: `incidents.rs`, `outbox.rs`, `con
 
 ### Release and deploy
 
-**Proposed.** A `v*` tag, which must be `v` and the version in `bridge/Cargo.toml`, runs the gate, builds a static `x86_64-unknown-linux-musl` binary and publishes a GitHub release with `melvor-bridge-x86_64-linux.tar.gz` and `SHA256SUMS`. It deploys nothing. The release's `version.json` holds the full commit id, which in this repository is 64 hex characters (SHA-256, seen in the release build's log on 2026-12-30) and not 40. Neither `ninja-deploy` nor the `deploy` action looks at the id's length (read in `ninja-actions` at commit 9d6ce2f, its `v1` tag, on 2026-12-30): `ninja-deploy` only copies it from `version.json`, and if GitHub refused the commit status the deploy would still count as live, with a warning. The owner starts `deploy.yml` by hand with a tag. The `deploy` action of `ninja-actions` sends that release to `ninja-deploy` on the server, which unpacks it, restarts the unit and waits for `/healthz` to give the new version, or puts the release before back. The unit and the environment file are installed by hand ([deploy/README.md](../deploy/README.md)).
+**Proposed.** A `v*` tag, which must be `v` and the version under `[workspace.package]` in the root `Cargo.toml`, runs the gate, builds a static `x86_64-unknown-linux-musl` binary and publishes a GitHub release with `melvor-bridge-x86_64-linux.tar.gz` and `SHA256SUMS`. It deploys nothing. The release's `version.json` holds the full commit id, which in this repository is 64 hex characters (SHA-256, seen in the release build's log on 2026-12-30) and not 40. Neither `ninja-deploy` nor the `deploy` action looks at the id's length (read in `ninja-actions` at commit 9d6ce2f, its `v1` tag, on 2026-12-30): `ninja-deploy` only copies it from `version.json`, and if GitHub refused the commit status the deploy would still count as live, with a warning. The owner starts `deploy.yml` by hand with a tag. The `deploy` action of `ninja-actions` sends that release to `ninja-deploy` on the server, which unpacks it, restarts the unit and waits for `/healthz` to give the new version, or puts the release before back. The unit and the environment file are installed by hand ([deploy/README.md](../deploy/README.md)).
 
 `deploy.yml` refuses a run that is not from `main`, and a tag with a commit that `main` lacks. A branch can carry a changed copy of the file, so this rests on settings of the repository that the owner makes: `main` changes through pull requests only, the environment `prod` allows the branch `main` only, only the owner makes or moves `v*` tags, and releases are immutable. All four were set on 2026-12-30 before the key was stored, and GitHub refused a test run that used `prod` from another branch.
 

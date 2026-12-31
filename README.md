@@ -2,13 +2,13 @@
 
 Sends what a Melvor Idle 2 character is doing to Discord: alerts as they happen (death, low food or ammo, idle, farming, ranching, a full bank) and a status when asked. The mod only reads the game. It never changes it.
 
-**Status:** early. The mod logs snapshots and alerts to `MelvorModLoader.log`. With a settings file it also connects to a bridge and sends it both. The bridge passes alerts on, reports when the game has gone, and answers `/status` in Discord with each player's own game. [docs/PLAN.md](docs/PLAN.md) has what comes next.
+**Status:** early. The mod logs snapshots and alerts to `MelvorModLoader.log`. With a settings file it also connects to a bridge and sends it both. The bridge passes alerts on, reports when the game has gone, and answers `/status` in Discord with each player's own game. A second program, the bot, keeps a card with the owner's status in a Discord channel; it has not yet been tried against Discord. [docs/PLAN.md](docs/PLAN.md) has what comes next.
 
 ```text
 Melvor Idle 2 (PC)          bridge                     Discord
   mod  ---- WebSocket --->  alerts --> ninja-notify --> channels
                             /discord <---- HTTPS ------ /status, from each player
-                            /card <------- loopback --- a bot on the same server (to come)
+                            /card <------- loopback --- bot ---- HTTPS ---> one message in a channel
 ```
 
 | Part | What it is |
@@ -16,6 +16,7 @@ Melvor Idle 2 (PC)          bridge                     Discord
 | `mod/Core` | C#, no game reference: messages, thresholds, connection logic. Tested without the game |
 | `mod/Plugin` | C#, the Melvor Mod Loader plugin. Thin: reads the game and calls Core |
 | `bridge` | Rust: takes the mod's WebSocket, forwards alerts to `ninja-notify`, answers `/status`, gives the owner's status card on loopback |
+| `bot` | Rust: asks the bridge for the card and keeps one Discord message equal to it |
 | `contract/examples` | Example messages, read by the tests of both sides |
 
 - [docs/DESIGN.md](docs/DESIGN.md): the decisions, and what was read in the game's code
@@ -163,6 +164,35 @@ set -a; . ./bridge.env; set +a
 ```
 
 A service manager can read the same file, as with systemd's `EnvironmentFile=`. `GET /healthz` answers JSON with the version, such as `{"ok":true,"version":"0.2.0"}`. When the bridge runs on a server, `address` in the mod's settings is the tunnel's `wss://` address. [docs/DESIGN.md](docs/DESIGN.md#the-bridge) has its limits.
+
+## Running the bot
+
+It runs on the same server as the bridge, and needs the bridge's [card](#running-the-bridge) turned on. It is a client of Discord's HTTP API only, so Discord shows it as offline. It has no release and no unit yet. Building it needs a C compiler, and `musl-gcc` for a static musl build.
+
+Make an application of its own in Discord's developer portal, add its bot to the server, and let it view the channel, send messages and embed links there. It reads its settings from the environment only:
+
+| Variable | Value |
+|---|---|
+| `MELVOR_BOT_DISCORD_TOKEN` | the bot token. A secret |
+| `MELVOR_BOT_CHANNEL` | the channel's id |
+| `MELVOR_BOT_CARD_URL` | `http://127.0.0.1:8791/card`: `http://` to a loopback IP address only |
+| `MELVOR_BOT_CARD_TOKEN` | the same as `MELVOR_BRIDGE_CARD_TOKEN` |
+| `MELVOR_BOT_LISTEN` | optional, `127.0.0.1:8792`: loopback only, for `GET /healthz` |
+| `STATE_DIRECTORY` | a folder it can write, where it keeps the message's id. systemd sets it |
+
+Put the tokens in a file as for the bridge, never in a typed command:
+
+```sh
+(umask 077; touch bot.env); chmod 600 bot.env
+```
+
+```sh
+cargo build --release -p melvor-bot
+set -a; . ./bot.env; set +a
+./target/release/melvor-bot
+```
+
+[docs/DESIGN.md](docs/DESIGN.md#the-bot) has when it edits, and its limits.
 
 ## After a game update
 
