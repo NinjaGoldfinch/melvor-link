@@ -102,7 +102,7 @@ The hub's Discord route for `melvor-idle-2` must have mode `incident` or `ticket
 
 ## Release
 
-1. In a pull request, raise `version` in `bridge/Cargo.toml` and the version of `melvor-bridge` in `Cargo.lock`, and merge it.
+1. In a pull request, raise `version` under `[workspace.package]` in the root `Cargo.toml` and the versions of `melvor-bridge` and `melvor-bot` in `Cargo.lock`, and merge it. The two programs have one version.
 2. Tag that commit on `main` with `v` and the new version, and push the tag. For version 0.2.0:
 
 ```sh

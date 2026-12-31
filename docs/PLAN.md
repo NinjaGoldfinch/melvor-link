@@ -133,7 +133,7 @@ Every alert goes to Discord. Only `warn` and `error` also go to the phone, so fa
 One message in a channel that shows the owner's status and is kept up to date.
 
 - [x] The bridge gives the owner's card to a program on the same server: `GET /card` on a loopback listener of its own, with a token of its own ([docs/DESIGN.md](DESIGN.md#the-card))
-- [ ] A Discord bot, a second program, keeps one message up to date from it
+- [x] A Discord bot, a second program (`melvor-bot`), keeps one message up to date from it ([docs/DESIGN.md](DESIGN.md#the-bot)). Not yet tried against Discord; it has no unit and no release yet
 - [ ] The owner sets up the bot and its tokens, and checks that the tunnel does not reach the card
 
 ## Later
