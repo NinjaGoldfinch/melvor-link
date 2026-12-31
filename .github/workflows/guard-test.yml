@@ -1,0 +1,11 @@
+name: guard-test
+on:
+  push:
+    branches: [guard-test]
+permissions: {}
+jobs:
+  test:
+    runs-on: [self-hosted, linux, proxmox]
+    steps:
+      - if: always()
+        run: touch /tmp/guard-reached
