@@ -170,10 +170,12 @@ From the environment only. A missing or wrong value stops the start, with an err
 | `MELVOR_BRIDGE_DISCORD_PUBLIC_KEY` | Optional. The Discord application's public key, 64 hex characters. A value that is not an Ed25519 key, or is a weak one, is refused. Not a secret. It turns `/discord` on |
 | `MELVOR_BRIDGE_DISCORD_OWNER` | The owner's Discord user id. Required with the public key, refused without it |
 | `MELVOR_BRIDGE_PLAYER_<NAME>_DISCORD` | The same for each listed name |
+| `MELVOR_BRIDGE_CARD_TOKEN` | Optional. The token of the program that asks for the card. It turns [the card](#the-card) on |
+| `MELVOR_BRIDGE_CARD_LISTEN` | Default `127.0.0.1:8791`. Loopback only, not the address of `MELVOR_BRIDGE_LISTEN`, and refused without the card's token |
 
 A Discord user id is 1 to 20 digits, a number above 0 that fits 64 bits, with no leading zero. No two players have the same one. None of the ids is a secret. The `_DISCORD` line of a name that is not listed is not read.
 
-A token is 32 to 1024 letters, digits and `-._~+/=`, and not the made-up one of the examples. All tokens differ, the one for `ninja-notify` included. The token line of a name that is not listed is not read.
+A token is 32 to 1024 letters, digits and `-._~+/=`, and not the made-up one of the examples. All tokens differ, the one for `ninja-notify` and the card's included. The token line of a name that is not listed is not read.
 
 ### Players
 
@@ -183,13 +185,13 @@ The owner is the player of `MELVOR_BRIDGE_TOKEN`, named `owner`. The others are 
 - **Proposed:** the token in `hello` decides whose connection it is. The message and the mod are as for one player. The token is compared with every player's in constant time, without stopping at a match. A token of another length is answered early.
 - **Proposed:** each player has their own state, current connection and newest snapshot. A good `hello` replaces only the same player's older connection, and nothing a connection sends reads or changes anything of another player's.
 - **Proposed:** of another player only the newest snapshot, when a fresh one last came, and what is kept for a closed game ([Status in Discord](#status-in-discord)) are kept. Their `event` messages are dropped without a log line. Nothing of theirs enters the queue: no alert, no `game.gone` and no resolving.
-- **Proposed:** the limits before `hello` are shared. The log lines about a player's connection and messages start with the player's name.
+- **Proposed:** the limits before `hello` are shared by all players. The log lines about a player's connection and messages start with the player's name.
 
 What is said below under "What it sends to the hub" and "The same alert, and a game that goes" is about the owner's mod only, except what fresh means.
 
 ### Connections
 
-- The WebSocket is at `/`. `GET /healthz` answers JSON, `{"ok":true,"version":"0.4.0"}`, with the bridge's version. With the Discord settings there is also `POST /discord` ([Status in Discord](#status-in-discord)), the only thing over HTTP that shows anything of a snapshot, and only in an answer to a request that Discord signed. There is no other route.
+- The WebSocket is at `/`. `GET /healthz` answers JSON, `{"ok":true,"version":"0.4.0"}`, with the bridge's version. With the Discord settings there is also `POST /discord` ([Status in Discord](#status-in-discord)), the only thing on this listener that shows anything of a snapshot over HTTP, and only in an answer to a request that Discord signed. There is no other route on it. [The card](#the-card) has a listener of its own.
 - An `Origin` header gets 403. 16 connections may be without a good `hello`; the next gets 503.
 - The HTTP part has 10 seconds, at most 16 KB of headers and no keep-alive, and at most 64 connections are in it. More wait in the system's queue.
 - The `hello` (`v` 1, text, at most 4 KB) must come within 10 seconds of the upgrade. Anything else, or too slow, is closed with 1002; a wrong token with 1008; a replaced mod of the same player with 1000; a player with too many connections with 1013; a stopping bridge with 1001. After a close the bridge reads and drops for at most 5 seconds.
@@ -289,6 +291,33 @@ Read in discord/discord-api-docs on 2026-12-31: an embed takes 256 characters in
 
 Assumed, not read: which unit a "character" of those limits is (the bridge counts UTF-16 units), that the author's name shows no formatting, that a title shows no backslash before an escaped character, that Discord shows none before any escaped character elsewhere, and that somebody who has embeds turned off, or lacks a permission for them in a server, may see an empty answer.
 
+### The card
+
+**Proposed.** A second program on the same server, a Discord bot, is to keep one message in a channel up to date with the owner's status. The bridge gives it the finished embed, so the layout stays in one place, `bridge/src/status.rs`.
+
+The card is on when `MELVOR_BRIDGE_CARD_TOKEN` is set. `GET /card` with `Authorization: Bearer <token>`, on the listener of `MELVOR_BRIDGE_CARD_LISTEN`, is answered:
+
+| Status | When |
+|---|---|
+| 200 | JSON: the embed that `/status` would put in `embeds` for the owner at that moment |
+| 204 | No snapshot has come from the owner's mod since the bridge started. The program leaves its card as it is, so a restart does not wipe it |
+| 401 | The header is missing, given twice or wrong. It is `Bearer `, written so, and the token, compared in constant time. Empty body |
+| 403 | The request has an `Origin`. Empty body |
+| 405 | Another method, `HEAD` included. Empty body |
+
+- **Proposed:** the reading of 204. A null snapshot is something from the game: a mod that comes back after a restart with no character open gives 200 with "No character is open", as `/status` does.
+- **Proposed:** the answer is the bare embed. `allowed_mentions` and the flag that shows an answer to the asker alone belong to what `/status` wraps around it (`discord::reply`) and are not in it. So the program that posts the card must set `allowed_mentions` to none itself, and everybody in the card's channel sees it, unlike an answer to `/status`.
+- It is only ever the owner's card. Nothing of a request chooses a player.
+- The listener has its own limits: 4 connections at a time (more wait in the system's queue), 10 seconds for each, no keep-alive, at most 16 KB of headers, and no body is read. It takes none of the places of the first listener, and a fault in one listener's accept does not stop the other.
+- It has no other route: `/healthz`, `/discord` and the WebSocket are 404 there.
+- At most once a minute: "A request for the card had a wrong token.". A good request has no line. With the card on, the start logs "The card is on <address>.". An address that cannot be bound fails the start with a line that names the variable.
+- On stopping, both listeners refuse new connections at once, and open requests for the card are not waited for.
+
+It is a listener of its own, and not a route, because:
+
+- The Cloudflare Tunnel passes the internet to the first listener, so on that one `/card` is 404. The tunnel must never be pointed at the card's address. Its configuration is outside this repository, so checking it is the owner's.
+- The program has to call Discord and holds a bot token. The bridge calls nothing outside the server and holds no bot token, and it stays so.
+
 ### What it sends to the hub
 
 For each alert it builds a new event with `v`, `id`, `service`, `kind`, `severity`, `state`, `dedupe_key`, `title`, `body`, `fields` and `occurred_at`, leaving nulls out. An open one with a `dedupe_key` gets `expires_in_seconds` 7200 ([Renewing open alerts](#renewing-open-alerts)); `game.gone` gets 604800. An alert is dropped when the event made from it has more than 25 entries in `fields` or takes more than 4096 bytes as JSON, when a required key is missing or of the wrong type, `service` is not `melvor-idle-2`, `id` or `dedupe_key` is over 200 characters, `dedupe_key` does not start with `melvor-idle-2:` or is `melvor-idle-2:game`, or `fields` holds a list or an object.
@@ -338,10 +367,10 @@ Read in `ninja-notify`'s code (commit 5bbcad2: `incidents.rs`, `outbox.rs`, `con
 
 **Proposed.**
 
-- On SIGTERM the bridge refuses new connections, closes each mod's with 1001, and has 5 seconds to send what waits (read in `bridge/src/server.rs`).
+- On SIGTERM the bridge refuses new connections, those for the card included, closes each mod's with 1001, and has 5 seconds to send what waits (read in `bridge/src/server.rs`).
 - Tried on 2026-12-30 (taken from the text of the renewal's task) with the mod's real connection code and the real bridge on one computer: the bridge ended within 10 ms, the mod saw the close, came back after its pause and sent its open alerts again with the same ids. An alert that was resolved while the bridge was down arrived afterwards.
 - Tried on 2026-12-30 with 50 ms of delay each way (taken from the text of the renewal's task): what the mod sent in about the last 0.1 seconds before the close was lost.
-- `/status` has nothing to show until the mod is back, and the last activity it keeps for a closed game is gone too. With the game closed it then answers that nothing has come since the bridge started (read in `bridge/src/status.rs`).
+- `/status` has nothing to show until the mod is back, and the last activity it keeps for a closed game is gone too. With the game closed it then answers that nothing has come since the bridge started (read in `bridge/src/status.rs`). The card is answered with 204 until the owner's first snapshot, so the program that posts it keeps what it has.
 
 ### The same alert, and a game that goes
 
@@ -392,6 +421,11 @@ Read in `ninja-notify`'s code (commit 5bbcad2: `incidents.rs`, `outbox.rs`, `con
 - A name of only characters that Discord takes as empty can make Discord refuse that player's own answer.
 - The ⚠️ and the orange colour follow the PC's clock, so a player can turn their own on or off.
 - One status can take about 9 MB for a moment, to copy or parse a snapshot. The bridge has one thread, so two do not overlap.
+- A program on the server can hold the card's 4 places and delay the card, but nothing else.
+- A program on the server that listens on the card's port while the bridge is down gets the card's token, and can give the other program a made-up card.
+- A card address that is already taken stops the whole bridge, alerts included.
+- A request for the card can take about 9 MB for a moment, as one for `/status` can.
+- After a restart, a snapshot with no character open makes a card without the last activity.
 - Anybody can make the bridge check a signature, without any token. One check takes about 0.05 ms for an empty body and 0.11 ms for 32 KB on one core (tried on the build machine, 2026-12-31), and the bridge has one thread.
 - The Discord application is public, so any user who has its link can add it and send signed commands. Each gets the fixed sentence, costs one check and reads no player's state.
 

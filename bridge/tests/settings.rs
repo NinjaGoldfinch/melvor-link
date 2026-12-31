@@ -1,6 +1,8 @@
 mod common;
 
-use common::{ALICE_ID, ALICE_TOKEN, BOB_TOKEN, MOD_TOKEN, NOTIFY_TOKEN, OWNER_ID, signing_key};
+use common::{
+    ALICE_ID, ALICE_TOKEN, BOB_TOKEN, CARD_TOKEN, MOD_TOKEN, NOTIFY_TOKEN, OWNER_ID, signing_key,
+};
 use ed25519_dalek::VerifyingKey;
 use melvor_bridge::Token;
 use melvor_bridge::settings::{Settings, SettingsError};
@@ -402,4 +404,94 @@ fn no_id_without_the_public_key() {
         ],
         ALICE_DISCORD,
     );
+}
+
+const CARD: &str = "MELVOR_BRIDGE_CARD_TOKEN";
+const CARD_LISTEN: &str = "MELVOR_BRIDGE_CARD_LISTEN";
+const LISTEN: &str = "MELVOR_BRIDGE_LISTEN";
+
+#[test]
+fn the_card_is_off_by_default() {
+    assert!(read(&[]).unwrap().card.is_none());
+    let card = read(&[(CARD, Some(CARD_TOKEN))]).unwrap().card.unwrap();
+    assert!(card.token.matches(&Token::new(CARD_TOKEN)));
+    assert_eq!(card.listen.to_string(), "127.0.0.1:8791");
+    let settings = read(&[(CARD, Some(CARD_TOKEN)), (CARD_LISTEN, Some("[::1]:9001"))]).unwrap();
+    assert_eq!(
+        settings.card.as_ref().unwrap().listen.to_string(),
+        "[::1]:9001"
+    );
+    assert!(!format!("{settings:?}").contains(CARD_TOKEN));
+}
+
+#[test]
+fn a_bad_token_for_the_card() {
+    let odd = format!("{} ", "a".repeat(40));
+    for bad in [
+        "",
+        &"a".repeat(31),
+        &"a".repeat(1025),
+        "example-token-not-real",
+        &odd,
+    ] {
+        refused_as(&[(CARD, Some(bad))], CARD);
+    }
+    assert_eq!(read(&[(CARD, Some(""))]).unwrap_err().reason, "is empty");
+}
+
+#[test]
+fn the_cards_token_is_no_other_one() {
+    let alice = [(PLAYERS, Some("alice")), (ALICE, Some(ALICE_TOKEN))];
+    for other in [MOD_TOKEN, NOTIFY_TOKEN, ALICE_TOKEN] {
+        let mut changes = alice.to_vec();
+        changes.push((CARD, Some(other)));
+        refused_as(&changes, CARD);
+    }
+}
+
+#[test]
+fn the_cards_listener_is_on_loopback() {
+    for bad in [
+        "0.0.0.0:8791",
+        "[::]:8791",
+        "10.0.0.1:8791",
+        "localhost:8791",
+        "127.0.0.1",
+        "",
+    ] {
+        refused_as(
+            &[(CARD, Some(CARD_TOKEN)), (CARD_LISTEN, Some(bad))],
+            CARD_LISTEN,
+        );
+    }
+    let empty = read(&[(CARD, Some(CARD_TOKEN)), (CARD_LISTEN, Some(""))]);
+    assert_eq!(empty.unwrap_err().reason, "is empty");
+}
+
+#[test]
+fn the_cards_listener_is_not_the_first_one() {
+    let token = (CARD, Some(CARD_TOKEN));
+    refused_as(&[token, (CARD_LISTEN, Some("127.0.0.1:8790"))], CARD_LISTEN);
+    refused_as(
+        &[
+            token,
+            (LISTEN, Some("[::1]:9000")),
+            (CARD_LISTEN, Some("[::1]:9000")),
+        ],
+        CARD_LISTEN,
+    );
+    // The default collides.
+    refused_as(&[token, (LISTEN, Some("127.0.0.1:8791"))], CARD_LISTEN);
+    // Without the card nothing is new.
+    let settings = read(&[(LISTEN, Some("127.0.0.1:8791"))]).unwrap();
+    assert!(settings.card.is_none());
+}
+
+#[test]
+fn no_address_for_the_card_without_its_token() {
+    for value in ["127.0.0.1:8791", "nonsense"] {
+        refused_as(&[(CARD_LISTEN, Some(value))], CARD_LISTEN);
+    }
+    let empty = read(&[(CARD_LISTEN, Some(""))]);
+    assert_eq!(empty.unwrap_err().reason, "is empty");
 }
