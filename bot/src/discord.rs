@@ -111,16 +111,29 @@ impl HttpDiscord {
 
 impl Discord for HttpDiscord {
     async fn send(&self, request: &Request) -> Answer {
-        let deadline = Instant::now()
-            .checked_add(LIMIT)
-            .unwrap_or_else(Instant::now);
-        let Ok(Ok(stream)) = timeout_at(deadline, self.connect()).await else {
-            return Answer::NotSent;
-        };
-        timeout_at(deadline, over(stream, self.channel, &self.token, request))
-            .await
-            .unwrap_or(Answer::Lost)
+        through(self.connect(), self.channel, &self.token, request).await
     }
+}
+
+/// Connects and sends, both within [`LIMIT`]. Without a connection nothing was sent.
+pub async fn through<S>(
+    connect: impl Future<Output = io::Result<S>>,
+    channel: Id,
+    token: &BotToken,
+    request: &Request,
+) -> Answer
+where
+    S: AsyncRead + AsyncWrite + Unpin + Send,
+{
+    let deadline = Instant::now()
+        .checked_add(LIMIT)
+        .unwrap_or_else(Instant::now);
+    let Ok(Ok(stream)) = timeout_at(deadline, connect).await else {
+        return Answer::NotSent;
+    };
+    timeout_at(deadline, over(stream, channel, token, request))
+        .await
+        .unwrap_or(Answer::Lost)
 }
 
 /// The request over a stream that is already connected.

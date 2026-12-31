@@ -4,6 +4,7 @@
 mod common;
 
 use common::{BOT_TOKEN, CARD_TOKEN, CHANNEL, Folder};
+use melvor_bot::VERSION;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::Path;
@@ -80,7 +81,7 @@ fn it_answers_healthz_with_the_bridge_down_and_ends_after_sigterm() {
     let (mut program, lines) = start(&folder.0, "127.0.0.1:0");
     let first = lines.recv_timeout(WAIT).expect("no start line");
     let address = first
-        .strip_prefix("melvor-bot 0.5.0 started, listening on ")
+        .strip_prefix(&format!("melvor-bot {VERSION} started, listening on "))
         .expect("no start line");
     let mut stream = TcpStream::connect(address).unwrap();
     stream.set_read_timeout(Some(WAIT)).unwrap();
@@ -89,10 +90,8 @@ fn it_answers_healthz_with_the_bridge_down_and_ends_after_sigterm() {
         .unwrap();
     let mut answer = String::new();
     stream.read_to_string(&mut answer).unwrap();
-    assert!(
-        answer.ends_with(r#"{"ok":true,"version":"0.5.0"}"#),
-        "{answer}"
-    );
+    let body = format!(r#"{{"ok":true,"version":"{VERSION}"}}"#);
+    assert!(answer.ends_with(&body), "{answer}");
     let fault = lines.recv_timeout(WAIT).expect("no line for the bridge");
     assert!(fault.contains("The bridge gave no answer"), "{fault}");
 

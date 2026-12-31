@@ -16,6 +16,7 @@ use crate::log::Fault;
 use crate::settings::CardTarget;
 use axum::http::{Request, header};
 use std::future::Future;
+use std::io;
 use std::time::Duration;
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::net::TcpStream;
@@ -66,14 +67,25 @@ pub struct HttpSource {
 
 impl Source for HttpSource {
     async fn card(&self) -> CardAnswer {
-        let asked = async {
-            match TcpStream::connect(self.target.address).await {
-                Ok(stream) => over(stream, &self.target).await,
-                Err(_) => CardAnswer::NoAnswer,
-            }
-        };
-        timeout(LIMIT, asked).await.unwrap_or(CardAnswer::NoAnswer)
+        through(TcpStream::connect(self.target.address), &self.target).await
     }
+}
+
+/// Connects and asks, both within [`LIMIT`].
+pub async fn through<S>(
+    connect: impl Future<Output = io::Result<S>>,
+    target: &CardTarget,
+) -> CardAnswer
+where
+    S: AsyncRead + AsyncWrite + Unpin + Send,
+{
+    let asked = async {
+        match connect.await {
+            Ok(stream) => over(stream, target).await,
+            Err(_) => CardAnswer::NoAnswer,
+        }
+    };
+    timeout(LIMIT, asked).await.unwrap_or(CardAnswer::NoAnswer)
 }
 
 /// The request over a stream that is already connected.

@@ -199,11 +199,20 @@ impl Discord for FakeDiscord {
 
 /// The bridge. It gives what was last set.
 #[derive(Clone)]
-pub struct FakeSource(Arc<Mutex<Value>>, Arc<Mutex<u16>>);
+pub struct FakeSource(Arc<Mutex<Value>>, Arc<Mutex<u16>>, Arc<AtomicU32>);
 
 impl FakeSource {
     pub fn new(card: Value) -> FakeSource {
-        FakeSource(Arc::new(Mutex::new(card)), Arc::new(Mutex::new(200)))
+        FakeSource(
+            Arc::new(Mutex::new(card)),
+            Arc::new(Mutex::new(200)),
+            Arc::default(),
+        )
+    }
+
+    /// How often it was asked.
+    pub fn asked(&self) -> u32 {
+        self.2.load(Ordering::Relaxed)
     }
 
     pub fn set(&self, card: Value) {
@@ -219,6 +228,7 @@ impl FakeSource {
 
 impl Source for FakeSource {
     async fn card(&self) -> CardAnswer {
+        self.2.fetch_add(1, Ordering::Relaxed);
         match *self.1.lock().unwrap() {
             0 => CardAnswer::NoAnswer,
             200 => Card::parse(self.0.lock().unwrap().to_string().as_bytes())

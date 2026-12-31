@@ -15,9 +15,11 @@ use hyper_util::rt::TokioIo;
 use hyper_util::service::TowerToHyperService;
 use std::convert::Infallible;
 use std::future::Future;
+use std::io;
 use std::sync::Arc;
 use std::time::Duration;
-use tokio::net::TcpListener;
+use tokio::io::{AsyncRead, AsyncWrite};
+use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{Semaphore, watch};
 use tokio::time::{Instant, MissedTickBehavior, sleep, sleep_until, timeout};
 
@@ -177,15 +179,36 @@ async fn send(
     }
 }
 
-/// Accepts for ever, with the limits the bridge has.
-async fn serve(listener: TcpListener, log: Log) -> Infallible {
+/// Where connections come from, so that a test can give one that fails.
+pub trait Accept: Send + Sync {
+    type Stream: AsyncRead + AsyncWrite + Unpin + Send + 'static;
+
+    fn accept(&self) -> impl Future<Output = io::Result<Self::Stream>> + Send;
+}
+
+impl Accept for TcpListener {
+    type Stream = TcpStream;
+
+    async fn accept(&self) -> io::Result<TcpStream> {
+        TcpListener::accept(self).await.map(|(stream, _)| stream)
+    }
+}
+
+/// Serves `/healthz` and accepts for ever, with the limits the bridge has.
+pub async fn serve(listener: impl Accept, log: Log) -> Infallible {
+    let start = Instant::now();
+    let mut faults = LogLimit::new(FAULT_EVERY);
+    let fault = Fault {
+        key: "accept".to_owned(),
+        line: "Could not accept a connection.".to_owned(),
+    };
     let router = Router::new().route("/healthz", get(healthz));
     let places = Arc::new(Semaphore::new(PLACES));
     loop {
         // It fails only for a closed semaphore, and this one is never closed.
         let admitted = places.clone().acquire_owned().await.ok();
         match listener.accept().await {
-            Ok((stream, _)) => {
+            Ok(stream) => {
                 let service = TowerToHyperService::new(router.clone());
                 tokio::spawn(async move {
                     let connection = hyper::server::conn::http1::Builder::new()
@@ -199,7 +222,7 @@ async fn serve(listener: TcpListener, log: Log) -> Infallible {
             }
             Err(_) => {
                 drop(admitted);
-                log.line("Could not accept a connection.");
+                faults.fault(&log, &fault, start.elapsed());
                 sleep(Duration::from_secs(1)).await;
             }
         }

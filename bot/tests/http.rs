@@ -4,6 +4,7 @@
 mod common;
 
 use common::{BOT_TOKEN, CARD_TOKEN, card, channel, message};
+use melvor_bot::VERSION;
 use melvor_bot::bridge::{self, CardAnswer, HttpSource, Source};
 use melvor_bot::card::Card;
 use melvor_bot::discord::{self, Discord, HttpDiscord, client_config, roots};
@@ -19,7 +20,7 @@ use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt, DuplexStream, duplex};
 use tokio::net::TcpListener;
 use tokio::task::JoinHandle;
-use tokio::time::timeout;
+use tokio::time::{Instant, sleep, timeout};
 use tokio_rustls::TlsAcceptor;
 use tokio_rustls::rustls::pki_types::{CertificateDer, PrivateKeyDer};
 use tokio_rustls::rustls::{CertificateError, Error, RootCertStore, ServerConfig, crypto};
@@ -132,8 +133,9 @@ async fn the_requests_to_discord() {
         let mut expected = [
             "host: discord.com".to_owned(),
             format!("authorization: Bot {BOT_TOKEN}"),
-            "user-agent: DiscordBot (https://github.com/NinjaGoldfinch/melvor-link, 0.5.0)"
-                .to_owned(),
+            format!(
+                "user-agent: DiscordBot (https://github.com/NinjaGoldfinch/melvor-link, {VERSION})"
+            ),
             "content-type: application/json".to_owned(),
             format!("content-length: {}", sent.len()),
         ];
@@ -259,6 +261,50 @@ async fn a_dead_bridge() {
     let source = HttpSource { target };
     let asked = source.card();
     assert_eq!(timeout(WAIT, asked).await.unwrap(), CardAnswer::NoAnswer);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_request_to_discord_has_10_seconds_connecting_included() {
+    let bot = settings().bot;
+    for after in [0, 6] {
+        let (near, far) = duplex(64 * 1024);
+        let connect = async {
+            sleep(Duration::from_secs(after)).await;
+            Ok(near)
+        };
+        let asked = Instant::now();
+        let request = make();
+        let sent = discord::through(connect, channel(), &bot, &request);
+        let answer = timeout(Duration::from_secs(60), sent).await.unwrap();
+        assert!(matches!(answer, Answer::Lost), "{answer:?}");
+        assert_eq!(asked.elapsed().as_secs(), 10);
+        // Held until here: the server never answers and never closes.
+        drop(far);
+    }
+    let asked = Instant::now();
+    let never = std::future::pending::<std::io::Result<DuplexStream>>();
+    let request = make();
+    let sent = discord::through(never, channel(), &bot, &request);
+    let answer = timeout(Duration::from_secs(60), sent).await.unwrap();
+    assert!(matches!(answer, Answer::NotSent), "{answer:?}");
+    assert_eq!(asked.elapsed().as_secs(), 10);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_request_to_the_bridge_has_5_seconds_connecting_included() {
+    let target = settings().card;
+    for after in [0, 3] {
+        let (near, far) = duplex(64 * 1024);
+        let connect = async {
+            sleep(Duration::from_secs(after)).await;
+            Ok(near)
+        };
+        let asked = Instant::now();
+        let answer = timeout(Duration::from_secs(60), bridge::through(connect, &target));
+        assert_eq!(answer.await.unwrap(), CardAnswer::NoAnswer);
+        assert_eq!(asked.elapsed().as_secs(), 5);
+        drop(far);
+    }
 }
 
 fn fixture(name: &str) -> Vec<u8> {

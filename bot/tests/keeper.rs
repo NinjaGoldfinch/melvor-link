@@ -273,6 +273,19 @@ fn a_repeated_post_with_a_new_card_is_followed_by_an_edit() {
 }
 
 #[test]
+fn two_lost_posts_with_different_cards_are_followed_by_an_edit() {
+    let mut sim = Sim::new(None);
+    sim.keeper.card(a());
+    sim.run(1, |_, _| Answer::Lost);
+    sim.keeper.card(card("Bear", GREEN, "1"));
+    sim.run(6, |_, _| Answer::Lost);
+    // Taken with the second card, which gives back the message with the first.
+    let sent = sim.run(HOUR, works);
+    assert_eq!(times(&sent), [15, 20]);
+    assert!(is_post(&sent[0].1) && !is_post(&sent[1].1));
+}
+
+#[test]
 fn a_refusal_between_does_not_make_the_first_card_look_shown() {
     let mut sim = Sim::new(None);
     sim.keeper.card(a());

@@ -4,15 +4,15 @@ mod common;
 
 use common::{
     BOT_TOKEN, CARD_TOKEN, FakeDiscord, FakeSource, Folder, Lines, Step, answer, card_json,
-    channel, limited,
+    channel, limited, message,
 };
-use melvor_bot::Id;
 use melvor_bot::keeper::{Answer, Request};
-use melvor_bot::run::{keep, run};
+use melvor_bot::run::{Accept, keep, run, serve};
 use melvor_bot::store::{FILE, Store};
+use melvor_bot::{Id, VERSION};
 use serde_json::json;
 use std::time::Duration;
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::io::{AsyncReadExt, AsyncWriteExt, DuplexStream};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::oneshot;
 use tokio::task::JoinHandle;
@@ -148,7 +148,7 @@ async fn a_bridge_with_no_card_leaves_the_card() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn the_floor_between_requests() {
+async fn answers_of_429_stay_few() {
     let (folder, discord, lines) = (Folder::new(), FakeDiscord::default(), Lines::default());
     discord.0.lock().unwrap().always = Some(limited(Some("0")));
     let running = start(&folder, &discord, &FakeSource::new(wolf()), &lines);
@@ -156,6 +156,53 @@ async fn the_floor_between_requests() {
     let count = discord.requests().len();
     assert!((500..=600).contains(&count), "{count}");
     running.stop().await;
+}
+
+/// The keeper asks for the new message at once, so only the floor is between the two requests.
+#[tokio::test(start_paused = true)]
+async fn the_floor_between_requests() {
+    let (folder, discord, lines) = (Folder::new(), FakeDiscord::default(), Lines::default());
+    // A message kept from before, which Discord no longer has.
+    let (store, _) = Store::open(&folder.0, channel()).unwrap();
+    store.save(message()).unwrap();
+    let running = start(&folder, &discord, &FakeSource::new(wolf()), &lines);
+    wait(10).await;
+    let requests = discord.0.lock().unwrap().requests.clone();
+    assert_eq!(requests.len(), 2);
+    assert!(matches!(requests[0].1, Request::Edit { .. }));
+    assert!(matches!(requests[1].1, Request::Make { .. }));
+    let between = requests[1].0 - requests[0].0;
+    assert!(between >= Duration::from_secs(1), "{between:?}");
+    running.stop().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_bridge_is_asked_every_5_seconds() {
+    let (folder, discord, lines) = (Folder::new(), FakeDiscord::default(), Lines::default());
+    let source = FakeSource::new(wolf());
+    let running = start(&folder, &discord, &source, &lines);
+    wait(58).await;
+    assert_eq!(source.asked(), 12);
+    running.stop().await;
+}
+
+/// A listener that only fails, as when the process has no file descriptor left.
+struct Broken;
+
+impl Accept for Broken {
+    type Stream = DuplexStream;
+
+    async fn accept(&self) -> std::io::Result<DuplexStream> {
+        Err(std::io::Error::other("broken"))
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_listener_that_keeps_failing_is_told_of_every_10_minutes() {
+    let lines = Lines::default();
+    let served = timeout(Duration::from_secs(1199), serve(Broken, lines.log())).await;
+    assert!(served.is_err());
+    assert_eq!(lines.count("Could not accept a connection."), 2);
 }
 
 #[tokio::test(start_paused = true)]
@@ -269,10 +316,8 @@ async fn healthz_answers_while_discord_and_the_bridge_are_down() {
     };
     let answer = timeout(limit, asked).await.expect("no answer");
     assert!(answer.starts_with("HTTP/1.1 200"), "{answer}");
-    assert!(
-        answer.ends_with(r#"{"ok":true,"version":"0.5.0"}"#),
-        "{answer}"
-    );
+    let body = format!(r#"{{"ok":true,"version":"{VERSION}"}}"#);
+    assert!(answer.ends_with(&body), "{answer}");
     stop.send(()).unwrap();
     timeout(limit, running).await.unwrap().unwrap().unwrap();
     assert!(TcpStream::connect(address).await.is_err());
