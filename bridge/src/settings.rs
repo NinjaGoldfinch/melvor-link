@@ -17,6 +17,8 @@ pub const GONE_SECONDS: &str = "MELVOR_BRIDGE_GONE_SECONDS";
 pub const PLAYERS: &str = "MELVOR_BRIDGE_PLAYERS";
 pub const DISCORD_PUBLIC_KEY: &str = "MELVOR_BRIDGE_DISCORD_PUBLIC_KEY";
 pub const DISCORD_OWNER: &str = "MELVOR_BRIDGE_DISCORD_OWNER";
+pub const CARD_TOKEN: &str = "MELVOR_BRIDGE_CARD_TOKEN";
+pub const CARD_LISTEN: &str = "MELVOR_BRIDGE_CARD_LISTEN";
 
 /// The name of the owner of `MELVOR_BRIDGE_TOKEN`. [`PLAYERS`] may not list it.
 pub const OWNER: &str = "owner";
@@ -34,6 +36,17 @@ pub struct Settings {
     pub gone_after: Duration,
     /// None when `/discord` is off.
     pub discord: Option<Discord>,
+    /// None when the card is off.
+    pub card: Option<Card>,
+}
+
+/// The second listener, for `GET /card` (see [`crate::card`]).
+#[derive(Debug, Clone)]
+pub struct Card {
+    /// Differs from every other token.
+    pub token: Token,
+    /// Loopback, and not the first listener's address.
+    pub listen: SocketAddr,
 }
 
 /// What `/discord` needs. None of it is a secret.
@@ -125,11 +138,34 @@ impl Settings {
 
         let listen = match optional(LISTEN)? {
             None => SocketAddr::from(([127, 0, 0, 1], 8790)),
-            Some(text) => match text.parse::<SocketAddr>() {
-                Ok(address) if address.ip().is_loopback() => address,
-                Ok(_) => return wrong(LISTEN, "must be a loopback address"),
-                Err(_) => return wrong(LISTEN, "must be an IP address and a port"),
-            },
+            Some(text) => loopback(LISTEN, &text)?,
+        };
+
+        let card = match (optional(CARD_TOKEN)?, optional(CARD_LISTEN)?) {
+            (None, None) => None,
+            (None, Some(_)) => {
+                return wrong(CARD_LISTEN, "is set without MELVOR_BRIDGE_CARD_TOKEN");
+            }
+            (Some(text), address) => {
+                let theirs = self::token(CARD_TOKEN, text)?;
+                if theirs.matches(&token)
+                    || theirs.matches(&notify_token)
+                    || players.iter().any(|player| theirs.matches(&player.token))
+                {
+                    return wrong(CARD_TOKEN, "must not be the same as another token");
+                }
+                let address = match address {
+                    None => SocketAddr::from(([127, 0, 0, 1], 8791)),
+                    Some(text) => loopback(CARD_LISTEN, &text)?,
+                };
+                if (address.ip(), address.port()) == (listen.ip(), listen.port()) {
+                    return wrong(CARD_LISTEN, "must not be the same as MELVOR_BRIDGE_LISTEN");
+                }
+                Some(Card {
+                    token: theirs,
+                    listen: address,
+                })
+            }
         };
 
         let gone_after = match optional(GONE_SECONDS)? {
@@ -178,7 +214,17 @@ impl Settings {
             listen,
             gone_after: Duration::from_secs(gone_after),
             discord,
+            card,
         })
+    }
+}
+
+/// An address to listen on.
+fn loopback(name: &str, text: &str) -> Result<SocketAddr> {
+    match text.parse::<SocketAddr>() {
+        Ok(address) if address.ip().is_loopback() => Ok(address),
+        Ok(_) => wrong(name, "must be a loopback address"),
+        Err(_) => wrong(name, "must be an IP address and a port"),
     }
 }
 

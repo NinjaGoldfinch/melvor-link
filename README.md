@@ -8,13 +8,14 @@ Sends what a Melvor Idle 2 character is doing to Discord: alerts as they happen 
 Melvor Idle 2 (PC)          bridge                     Discord
   mod  ---- WebSocket --->  alerts --> ninja-notify --> channels
                             /discord <---- HTTPS ------ /status, from each player
+                            /card <------- loopback --- a bot on the same server (to come)
 ```
 
 | Part | What it is |
 |---|---|
 | `mod/Core` | C#, no game reference: messages, thresholds, connection logic. Tested without the game |
 | `mod/Plugin` | C#, the Melvor Mod Loader plugin. Thin: reads the game and calls Core |
-| `bridge` | Rust: takes the mod's WebSocket, forwards alerts to `ninja-notify`, answers `/status` |
+| `bridge` | Rust: takes the mod's WebSocket, forwards alerts to `ninja-notify`, answers `/status`, gives the owner's status card on loopback |
 | `contract/examples` | Example messages, read by the tests of both sides |
 
 - [docs/DESIGN.md](docs/DESIGN.md): the decisions, and what was read in the game's code
@@ -110,6 +111,8 @@ It runs on the same server as `ninja-notify`. It builds and runs on Linux only. 
 | `MELVOR_BRIDGE_DISCORD_PUBLIC_KEY` | optional, the Discord application's public key. It turns `/status` on |
 | `MELVOR_BRIDGE_DISCORD_OWNER` | the owner's Discord user id, with the public key only |
 | `MELVOR_BRIDGE_PLAYER_<NAME>_DISCORD` | each listed player's Discord user id, with the public key only |
+| `MELVOR_BRIDGE_CARD_TOKEN` | optional, a token of its own for a program on the same server. It turns `GET /card` on |
+| `MELVOR_BRIDGE_CARD_LISTEN` | optional, `127.0.0.1:8791`: loopback only, not the address of `MELVOR_BRIDGE_LISTEN`, with the card's token only |
 
 Tokens go in a file, never in a typed command: a command line shows in the process list and stays in the shell's history. First make the file empty and readable by its owner only, then put the values in with an editor:
 
@@ -141,6 +144,15 @@ MELVOR_BRIDGE_DISCORD_OWNER=<the owner's Discord user id>
 MELVOR_BRIDGE_PLAYER_ALICE_DISCORD=<alice's Discord user id>
 MELVOR_BRIDGE_PLAYER_BOB_DISCORD=<bob's Discord user id>
 ```
+
+For a program on the same server that shows the owner's status, the file also has these two. The second can be left out.
+
+```sh
+MELVOR_BRIDGE_CARD_TOKEN=example-token-not-real
+MELVOR_BRIDGE_CARD_LISTEN=127.0.0.1:8791
+```
+
+`GET /card` there, with `Authorization: Bearer <the card's token>`, gives the embed of the owner's `/status` as JSON, or 204 while nothing has come from the game. It is a listener of its own: never point the tunnel at it. [docs/DESIGN.md](docs/DESIGN.md#the-card) has the rest.
 
 Then:
 

@@ -1,9 +1,10 @@
 //! The messages the mod and the bridge exchange. The examples in
 //! `contract/examples` are read by the tests of both sides.
 //!
-//! The decisions ([`discord`], [`event`], [`players`], [`queue`], [`state`], [`status`]) are plain code that
-//! takes the time as a value. [`server`], [`hub`] and `main.rs` are the thin parts around it.
+//! The decisions ([`card`], [`discord`], [`event`], [`players`], [`queue`], [`state`], [`status`]) are plain
+//! code that takes the time as a value. [`server`], [`hub`] and `main.rs` are the thin parts around it.
 
+pub mod card;
 pub mod discord;
 pub mod event;
 pub mod hub;

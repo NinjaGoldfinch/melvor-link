@@ -52,15 +52,27 @@ fn start() -> Result<(), String> {
         let listener = TcpListener::bind(settings.listen)
             .await
             .map_err(|_| "could not listen on MELVOR_BRIDGE_LISTEN")?;
+        let card_listener = match &settings.card {
+            Some(card) => Some(
+                TcpListener::bind(card.listen)
+                    .await
+                    .map_err(|_| "could not listen on MELVOR_BRIDGE_CARD_LISTEN")?,
+            ),
+            None => None,
+        };
         let log = Log::stderr();
         log.line(&format!(
             "melvor-bridge {VERSION} started, listening on {}",
             settings.listen
         ));
+        if let Some(card) = &settings.card {
+            log.line(&format!("The card is on {}.", card.listen));
+        }
         let bridge = Bridge::new(
             settings.token,
             settings.players,
             settings.discord,
+            settings.card.map(|card| card.token),
             settings.gone_after,
             started,
             log,
@@ -74,6 +86,9 @@ fn start() -> Result<(), String> {
                 _ = interrupt.recv() => {}
             }
         };
-        bridge.run(listener, hub, stop).await.map_err(str::to_owned)
+        bridge
+            .run(listener, card_listener, hub, stop)
+            .await
+            .map_err(str::to_owned)
     })
 }
