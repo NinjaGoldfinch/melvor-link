@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
 # Prints one version's lines of a changelog, such as mod/CHANGELOG.md. They are the release's notes.
 #
-#   scripts/changelog-section.sh <file> <version>
+#   scripts/changelog-section.sh <file> <version> [--or-none]
+#
+# With --or-none a version without a section prints nothing and is no failure. Every other check still holds.
 #
 # Fails, and prints nothing, when the version has no section, an empty one or two, when `## Unreleased` still
 # holds lines, when the text is over 3,500 characters or when a `##` heading is neither `## Unreleased` nor
@@ -14,9 +16,10 @@ fail() {
   exit 1
 }
 
-[[ $# -eq 2 ]] || fail "usage: changelog-section.sh <file> <version>"
+[[ $# -eq 2 || ($# -eq 3 && $3 == --or-none) ]] || fail "usage: changelog-section.sh <file> <version> [--or-none]"
 file=$1
 version=$2
+or_none=${3:-}
 [[ -f $file && -r $file ]] || fail "the changelog cannot be read"
 number='(0|[1-9][0-9]*)'
 [[ $version =~ ^$number\.$number\.$number$ ]] || fail "the version is not of the form 1.2.3"
@@ -41,6 +44,10 @@ while IFS= read -r line || [[ -n $line ]]; do
   fi
 done < "$file"
 
+if [[ $sections -eq 0 && -n $or_none ]]; then
+  [[ -z $unreleased ]] || fail "'## Unreleased' still holds lines"
+  exit 0
+fi
 [[ $sections -ne 0 ]] || fail "there is no section for $version"
 [[ $sections -eq 1 ]] || fail "there are two or more sections for $version"
 

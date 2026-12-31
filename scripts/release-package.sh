@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
-# Writes the release's two files, melvor-bridge-x86_64-linux.tar.gz and SHA256SUMS.
+# Writes one program's two files, <program>-x86_64-linux.tar.gz and SHA256SUMS.
 #
-#   scripts/release-package.sh <binary> <version> <commit> <built_at> <output directory>
+#   scripts/release-package.sh <program> <binary> <version> <commit> <built_at> <output directory>
 #
-# The version has no `v`, the commit is a full object id (40 hex characters with SHA-1, 64 with SHA-256) and
+# The program is melvor-bridge or melvor-bot. The version has no `v`, the commit is a full object id (40 hex characters with SHA-1, 64 with SHA-256) and
 # built_at is like 2026-01-01T00:00:00Z. The output directory must be missing or empty. Every input is
 # checked before anything is written.
 set -euo pipefail
@@ -14,12 +14,17 @@ fail() {
   exit 1
 }
 
-[[ $# -eq 5 ]] || fail "usage: release-package.sh <binary> <version> <commit> <built_at> <output directory>"
-binary=$1
-version=$2
-commit=$3
-built_at=$4
-output=$5
+[[ $# -eq 6 ]] \
+  || fail "usage: release-package.sh <program> <binary> <version> <commit> <built_at> <output directory>"
+program=$1
+binary=$2
+version=$3
+commit=$4
+built_at=$5
+output=$6
+
+[[ $program == melvor-bridge || $program == melvor-bot ]] \
+  || fail "the program is neither melvor-bridge nor melvor-bot"
 
 [[ ! -L $binary && -f $binary && -x $binary ]] || fail "the binary is not a regular executable file"
 [[ "v$version" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$ ]] \
@@ -36,7 +41,7 @@ if [[ -e $output || -L $output ]]; then
   [[ -z $contents ]] || fail "the output directory is not empty"
 fi
 
-asset=melvor-bridge-x86_64-linux.tar.gz
+asset=$program-x86_64-linux.tar.gz
 staging=''
 made_output=''
 done_writing=''
@@ -64,17 +69,17 @@ fi
 staging=$(mktemp -d)
 
 # The modes are set here and not left to the umask: the server unpacks as another user than the one that
-# runs the bridge.
-directory=$staging/melvor-bridge
+# runs the program.
+directory=$staging/$program
 mkdir -- "$directory"
-cp -- "$binary" "$directory/melvor-bridge"
+cp -- "$binary" "$directory/$program"
 printf '{"version":"%s","commit":"%s","built_at":"%s"}\n' "$version" "$commit" "$built_at" \
   > "$directory/version.json"
-chmod 0755 "$directory" "$directory/melvor-bridge"
+chmod 0755 "$directory" "$directory/$program"
 chmod 0644 "$directory/version.json"
 
 tar --create --gzip --file="$output/$asset.partial" --directory="$staging" \
-  --sort=name --owner=0 --group=0 --numeric-owner --mtime="@$mtime" melvor-bridge
+  --sort=name --owner=0 --group=0 --numeric-owner --mtime="@$mtime" "$program"
 mv -- "$output/$asset.partial" "$output/$asset"
 (cd -- "$output" && sha256sum -- "$asset" > SHA256SUMS)
 done_writing=yes

@@ -155,4 +155,18 @@ for letter in x é; do
   rejects "the section for 1.2.3 is over 3,500 characters"
 done
 
+# With --or-none a missing section is no failure, and nothing else gets through with it.
+"$section" "$work/good.md" 1.2.3 --or-none > "$work/stdout" || fail "--or-none refused a good changelog"
+printf '%s\n' "$entries" | cmp -s - "$work/stdout" || fail "--or-none did not print the section exactly"
+"$section" "$work/good.md" 9.9.9 --or-none > "$work/stdout" || fail "--or-none refused a missing section"
+[[ ! -s $work/stdout ]] || fail "--or-none printed something for a missing section"
+changed '## Unreleased' $'## Unreleased\n\n- Not yet.'
+refused "changelog-section: '## Unreleased' still holds lines" "$section" "$work/changed.md" 9.9.9 --or-none
+changed '## 1.2.2' '## v0.2.0'
+refused "changelog-section: $heading$(printf '%q' '## v0.2.0')" "$section" "$work/changed.md" 9.9.9 --or-none
+changed "$entries" ''
+refused "changelog-section: the section for 1.2.3 is empty" "$section" "$work/changed.md" 1.2.3 --or-none
+refused "changelog-section: usage: changelog-section.sh <file> <version> [--or-none]" \
+  "$section" "$work/good.md" 1.2.3 --or-nothing
+
 echo "mod-release-test: passed"
