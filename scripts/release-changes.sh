@@ -6,7 +6,7 @@
 #
 #   scripts/release-changes.sh <commit>
 #
-# Run it in the repository. A program changed when its folder did, or when what both are built with did:
+# Run it anywhere in the repository's working tree. A program changed when its folder did, or when what both are built with did:
 # Cargo.lock and Cargo.toml, apart from the two programs' own version, and rust-toolchain.toml. When git
 # cannot tell, it says so and does not fail: the release goes on.
 set -euo pipefail
@@ -33,6 +33,9 @@ unknown() {
 # In this order: `git describe` says the same for a shallow clone and for a commit without a parent.
 shallow=$(git rev-parse --is-shallow-repository) || unknown "git cannot read the repository"
 [[ $shallow == false ]] || unknown "the repository is a shallow clone"
+# The paths below are from the root: from a subfolder git would find none of them, and say `new`.
+root=$(git rev-parse --show-toplevel) || unknown "the repository has no working tree"
+cd -- "$root" || unknown "the repository's root folder cannot be entered"
 commit=$(git rev-parse --verify --quiet --end-of-options "$1^{commit}") || unknown "the commit cannot be read"
 parents=$(git rev-list --parents --max-count=1 "$commit") || unknown "the commit's parents cannot be read"
 [[ $parents == *' '* ]] || both new

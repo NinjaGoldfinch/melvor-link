@@ -3,9 +3,9 @@
 #
 #   scripts/release-package.sh <program> <binary> <version> <commit> <built_at> <output directory>
 #
-# The program is melvor-bridge or melvor-bot. The version has no `v`, the commit is a full object id (40 hex characters with SHA-1, 64 with SHA-256) and
-# built_at is like 2026-01-01T00:00:00Z. The output directory must be missing or empty. Every input is
-# checked before anything is written.
+# The program is melvor-bridge or melvor-bot. The version has no `v`, the commit is a full object id (40 hex
+# characters with SHA-1, 64 with SHA-256) and built_at is like 2026-01-01T00:00:00Z. The output directory
+# must be missing or empty. Every input is checked before anything is written.
 set -euo pipefail
 export LC_ALL=C
 

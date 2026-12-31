@@ -298,6 +298,27 @@ one_change Cargo.toml "$(manifest 1.0.0 true)"
 says "$changed" "$changed"
 one_change rust-toolchain.toml 'channel = "2"'
 says "$changed" "$changed"
+# From a subfolder the answer is the same.
+one_change bridge/a two
+git -C "$work/repository" reset --quiet --hard main
+gives "Bridge: $changed"$'\n'"Bot: $same" changes_in "$work/repository/bridge"
+
+# A git object that cannot be read, in a repository that is not shallow: never `no change`. So small an
+# import leaves loose objects, one file each.
+delete_object() {
+  local id
+  id=$(git -C "$work/repository" rev-parse --verify "$1")
+  rm -- "$work/repository/.git/objects/${id:0:2}/${id:2}"
+}
+# The bridge's folder of the earlier tag, which git reads to compare the two.
+one_change bridge/a two
+delete_object v1.0.0:bridge
+says "$unsure" "$same"
+grep -qF 'cannot compare bridge' "$work/stderr" || fail "an unreadable folder gave no warning"
+# A shared file of the earlier tag. Only the programs' version differs, so it would be no change.
+one_change Cargo.lock "$(lock 1.1.0 1.0.0 '"other"')"
+delete_object v1.0.0:Cargo.lock
+says "$unsure" "$unsure"
 
 # The release's own tag does not count, a mod's tag is passed over and an annotated tag is taken.
 {
@@ -327,14 +348,24 @@ GIT_CEILING_DIRECTORIES=$work gives "Bridge: $unsure"$'\n'"Bot: $unsure" changes
 } | repository
 says "$same" new
 
+# The announcement refuses a link, which could lead to the bridge's changelog. It needs no jq for that.
+announcement=$scripts/release-announcement.sh
+address=https://github.com/owner/name
+linked="release-announcement: the bot's changelog is a link"
+mkdir -p -- "$work/linked-file/bot" "$work/linked-folder"
+ln -s -- "$bridge_log" "$work/linked-file/bot/CHANGELOG.md"
+ln -s -- "$work/tag/bridge" "$work/linked-folder/bot"
+for checkout in "$work/linked-file" "$work/linked-folder"; do
+  refused "$linked" "$announcement" "$checkout" v1.2.3 "$address"
+  [[ ! -s $work/stdout ]] || fail "a refused announcement was printed"
+done
+
 if [[ -z $with_jq ]]; then
   echo "release-test: passed, without the parts that need jq"
   exit 0
 fi
 
 # The announcement's text. Both changelogs are there, with different lines for the same version.
-announcement=$scripts/release-announcement.sh
-address=https://github.com/owner/name
 gives '{"embeds":[{"title":"Bot 1.2.3","url":"https://github.com/owner/name/blob/v1.2.3/bot/CHANGELOG.md","description":"- A line of the bot."}],"allowed_mentions":{"parse":[]}}' \
   "$announcement" "$work/tag" v1.2.3 "$address"
 if grep -qF 'bridge' "$work/stdout"; then

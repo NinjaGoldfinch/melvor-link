@@ -280,7 +280,7 @@ The card appears in the channel once. If the first deploy of the bot fails, ther
 
 ### Restarts
 
-After six failures in a row the unit waits an hour before each further start. A deploy starts it at once. To start afresh, as root:
+After six restarts since the count was last reset, however far apart, the unit waits an hour before each further start. A deploy starts it at once. To start afresh, as root:
 
 ```sh
 systemctl reset-failed melvor-bot
