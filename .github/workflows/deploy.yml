@@ -1,5 +1,6 @@
-# Puts one release of the bridge on the server. The owner starts it by hand, and starting it is the
-# approval. deploy/README.md says what must be set up first.
+# Puts one program of one release on the server: the bridge (`prod`) or the bot (`prod-bot`), never the
+# other. The owner starts it by hand, and starting it is the approval. deploy/README.md says what must be set
+# up first.
 name: deploy
 
 on:
@@ -8,7 +9,7 @@ on:
       env:
         description: Where to deploy
         type: choice
-        options: [prod]
+        options: [prod, prod-bot]
         default: prod
         required: true
       version:
@@ -27,8 +28,11 @@ jobs:
   guard:
     runs-on: [self-hosted, linux, proxmox]
     timeout-minutes: 5
+    outputs:
+      commit: ${{ steps.check.outputs.commit }}
     steps:
-      - name: Only main, prod and a release on main
+      - name: Only main, a known target and a release on main
+        id: check
         env:
           REF: ${{ github.ref }}
           TARGET: ${{ inputs.env }}
@@ -42,7 +46,7 @@ jobs:
             exit 1
           }
           [[ $REF == refs/heads/main ]] || refuse "a deploy starts from main only"
-          [[ $TARGET == prod ]] || refuse "env must be prod"
+          [[ $TARGET == prod || $TARGET == prod-bot ]] || refuse "env must be prod or prod-bot"
           [[ $VERSION =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$ ]] \
             || refuse "version must be a release tag such as v1.2.3 or v1.2.3-rc.1"
           # The tag must be on main. An older one passes, so that rolling back works.
@@ -53,31 +57,129 @@ jobs:
           ahead=$(gh api "repos/$REPO/compare/$GITHUB_SHA...$commit" --jq .ahead_by) \
             || refuse "the tag cannot be compared with main"
           [[ $ahead == 0 ]] || refuse "the tag of this version is not on main"
+          echo "commit=$commit" >> "$GITHUB_OUTPUT"
 
   deploy:
     # The ninja-admin panel reads the live version from this name, so keep its form.
     name: Deploy ${{ inputs.version }} to ${{ inputs.env }}
     needs: guard
+    # The environment comes from an input, and `announce` is an environment too.
+    if: inputs.env == 'prod' || inputs.env == 'prod-bot'
     runs-on: [self-hosted, linux, proxmox]
-    environment: prod
+    environment: ${{ inputs.env }}
     timeout-minutes: 20
+    # One group for each target: the two do not wait for each other.
     concurrency:
-      group: deploy-prod
+      group: deploy-${{ inputs.env }}
       cancel-in-progress: false
     permissions:
       contents: read
       statuses: write
+    outputs:
+      first: ${{ steps.before.outputs.first }}
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: inputs.env == 'prod-bot'
+        with:
+          persist-credentials: false
+      # Before the deploy sets the status, and inside the concurrency group, so that a deploy that waited
+      # sees the one before it. A rollback to a commit that was deployed before is not announced.
+      - name: Whether this is the first deploy of this commit to prod-bot
+        id: before
+        if: inputs.env == 'prod-bot'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          COMMIT: ${{ needs.guard.outputs.commit }}
+        run: |
+          before=$(gh api --paginate "repos/$REPO/commits/$COMMIT/statuses" | scripts/release-deployed-before.sh)
+          if [[ $before == false ]]; then
+            echo "first=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "first=false" >> "$GITHUB_OUTPUT"
+          fi
       # The owner's own action, followed by its `v1` tag as in the owner's other repositories. Every other
-      # action is pinned by commit SHA.
+      # action is pinned by commit SHA. It has no `name:`: the owner's tools find the step by the action's.
+      # What it deploys follows from `env` by these fixed values and from nothing else.
       - uses: NinjaGoldfinch/ninja-actions/deploy@v1
         with:
-          service: melvor-bridge
+          service: ${{ fromJSON('{"prod":"melvor-bridge","prod-bot":"melvor-bot"}')[inputs.env] }}
           version: ${{ inputs.version }}
-          asset: melvor-bridge-x86_64-linux.tar.gz
+          asset: ${{ fromJSON('{"prod":"melvor-bridge-x86_64-linux.tar.gz","prod-bot":"melvor-bot-x86_64-linux.tar.gz"}')[inputs.env] }}
           host: ${{ vars.DEPLOY_HOST }}
           known-hosts: ${{ vars.DEPLOY_KNOWN_HOSTS }}
           ssh-key: ${{ secrets.DEPLOY_SSH_KEY }}
-          set-status: prod/deployed
+          set-status: ${{ fromJSON('{"prod":"prod/deployed","prod-bot":"prod-bot/deployed"}')[inputs.env] }}
           require-status: ''
           unverified-reason: ''
+
+  announce:
+    # The bot's changes only. A failure here leaves the deploy, its status and the server as they are, and
+    # running this job again posts.
+    needs: [guard, deploy]
+    if: inputs.env == 'prod-bot' && needs.deploy.outputs.first == 'true'
+    runs-on: [self-hosted, linux, proxmox]
+    timeout-minutes: 5
+    # Holds DISCORD_ANNOUNCE_WEBHOOK.
+    environment: announce
+    permissions:
+      contents: read
+    steps:
+      - name: Clear what an earlier job left
+        run: rm -rf -- "$RUNNER_TEMP/bot-announce" "$GITHUB_WORKSPACE/tagged"
+      # main, for the scripts.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # The tag, for the bot's changelog and nothing else.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: refs/tags/${{ inputs.version }}
+          path: tagged
+          sparse-checkout: bot/CHANGELOG.md
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+      - name: The text
+        id: text
+        env:
+          TAG: ${{ inputs.version }}
+          COMMIT: ${{ needs.guard.outputs.commit }}
+          REPO: ${{ github.repository }}
+          SERVER: ${{ github.server_url }}
+        run: |
+          head=$(git -C tagged rev-parse HEAD)
+          [[ $head == "$COMMIT" ]] \
+            || { echo "::error::the tag is not at the commit that was deployed: nothing is announced"; exit 1; }
+          mkdir -p -- "$RUNNER_TEMP/bot-announce"
+          payload=$RUNNER_TEMP/bot-announce/payload.json
+          scripts/release-announcement.sh tagged "$TAG" "$SERVER/$REPO" > "$payload"
+          if [[ -s $payload ]]; then
+            echo "payload=yes" >> "$GITHUB_OUTPUT"
+          else
+            echo "the bot's changelog has no section for this version: nothing is announced"
+          fi
+      - name: Post it to Discord
+        if: steps.text.outputs.payload == 'yes'
+        env:
+          WEBHOOK: ${{ secrets.DISCORD_ANNOUNCE_WEBHOOK }}
+          TAG: ${{ inputs.version }}
+        run: |
+          export LC_ALL=C
+          # The address is a secret: curl does not get it in its environment or its arguments.
+          export -n WEBHOOK
+          if [[ -z $WEBHOOK ]]; then
+            echo "DISCORD_ANNOUNCE_WEBHOOK is not set: nothing is announced"
+            exit 0
+          fi
+          # Nothing else, so that no quote or line break reaches curl's config.
+          [[ $WEBHOOK =~ ^https://((ptb|canary)\.)?discord(app)?\.com/api/webhooks/[0-9]+/[A-Za-z0-9_-]+$ ]] \
+            || { echo "::error::DISCORD_ANNOUNCE_WEBHOOK is not a Discord webhook's address"; exit 1; }
+          cd "$RUNNER_TEMP/bot-announce"
+          # -q first: no .curlrc of this shared user. `wait=true`: Discord answers once it has the message.
+          status=$(printf 'url = "%s?wait=true"\n' "$WEBHOOK" \
+            | curl -q --silent --proto '=https' --max-time 20 --config - \
+              --header 'Content-Type: application/json' --data-binary @payload.json \
+              --output /dev/null --write-out '%{http_code}') \
+            || { code=$?; echo "::error::the post failed: curl exited with $code"; exit 1; }
+          [[ $status =~ ^2[0-9][0-9]$ ]] || { echo "::error::Discord answered $status"; exit 1; }
+          echo "announced Bot ${TAG#v}"

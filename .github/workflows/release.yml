@@ -1,4 +1,5 @@
-# A `v*` tag builds the bridge and publishes a GitHub release. It deploys nothing: that is deploy.yml.
+# A `v*` tag builds the bridge and the bot and publishes one GitHub release. It deploys nothing: that is
+# deploy.yml.
 # A pull request that touches what a release is made of runs the build job only.
 name: release
 
@@ -10,8 +11,10 @@ on:
       - .github/workflows/release.yml
       - .github/workflows/deploy.yml
       - scripts/release-*
+      - scripts/changelog-section.sh
       - deploy/**
       - bridge/**
+      - bot/**
       - Cargo.toml
       - Cargo.lock
       - rust-toolchain.toml
@@ -41,53 +44,30 @@ jobs:
     runs-on: [self-hosted, linux, "${{ github.event_name == 'push' && 'proxmox' || 'ci' }}"]
     timeout-minutes: 30
     outputs:
-      sha256: ${{ steps.package.outputs.sha256 }}
+      bridge_sha256: ${{ steps.package.outputs.bridge_sha256 }}
+      bot_sha256: ${{ steps.package.outputs.bot_sha256 }}
+      notes_sha256: ${{ steps.package.outputs.notes_sha256 }}
     steps:
-      - name: The runner has what a pull request's build needs
-        if: github.event_name == 'pull_request'
+      # `ring`, which the bot's TLS needs, compiles C: so `musl-gcc` for a pull request too.
+      - name: The runner has what the build needs
         run: |
           missing=0
-          for tool in cc file curl shellcheck; do
+          for tool in cc musl-gcc file curl jq git shellcheck; do
             command -v "$tool" > /dev/null || { echo "::error::$tool is missing on this runner"; missing=1; }
           done
           exit "$missing"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: The tag's runner has musl-tools
-        if: github.event_name == 'push'
-        run: |
-          command -v musl-gcc > /dev/null || { echo "::error::musl-gcc is missing on this runner (musl-tools)"; exit 1; }
+          # The history and the tags: the notes say what changed since the tag before.
+          fetch-depth: 0
       - name: The toolchain and the musl target
         run: |
           rustup toolchain install --no-self-update
           rustup target add x86_64-unknown-linux-musl
-      # Neither `just check` nor a pull request reaches the tag's path, so the refusals are tried here.
-      - name: The release scripts refuse wrong input
-        run: |
-          shellcheck scripts/release-*.sh
-          refused() {
-            if "$@"; then
-              echo "::error::not refused: $*"
-              exit 1
-            fi
-          }
-          version=$(scripts/release-version.sh)
-          refused scripts/release-version.sh v0.0.0-wrong
-          refused scripts/release-version.sh "$version"
-          refused scripts/release-version.sh ''
-          scratch=$(mktemp -d)
-          trap 'rm -rf -- "$scratch"' EXIT
-          # A real program that is not a link, so that only the input under test is wrong.
-          program=$scratch/program
-          cp /bin/true "$program"
-          refused scripts/release-package.sh "$program" "$version" not-a-commit 2026-01-01T00:00:00Z "$scratch/out"
-          [[ ! -e $scratch/out ]] || { echo "::error::a refused package left files"; exit 1; }
-          mkdir "$scratch/full"
-          touch "$scratch/full/file"
-          refused scripts/release-package.sh "$program" "$version" 0123456789abcdef0123456789abcdef01234567 \
-            2026-01-01T00:00:00Z "$scratch/full"
-          [[ $(ls -A "$scratch/full") == file ]] || { echo "::error::a refused package changed the directory"; exit 1; }
+      # Neither `just check` nor a pull request reaches the tag's path, so it is tried here.
+      - name: The release scripts do what they must
+        run: scripts/release-test.sh
       - name: Version
         id: version
         env:
@@ -99,17 +79,25 @@ jobs:
             version=$(scripts/release-version.sh)
           fi
           echo "version=$version" >> "$GITHUB_OUTPUT"
-      - name: Build a static binary
+      - name: Build two static binaries
         run: |
+          # One command each. One command for both would give the bot the features that the bridge asks of
+          # the crates they share, and so another binary.
           cargo build --release --locked -p melvor-bridge --target x86_64-unknown-linux-musl
-          kind=$(file -b target/x86_64-unknown-linux-musl/release/melvor-bridge)
-          echo "$kind"
-          [[ $kind == *'static-pie linked'* || $kind == *'statically linked'* ]] \
-            || { echo "::error::the binary is not static"; exit 1; }
+          cargo build --release --locked -p melvor-bot --target x86_64-unknown-linux-musl
+          for program in melvor-bridge melvor-bot; do
+            kind=$(file -b "target/x86_64-unknown-linux-musl/release/$program")
+            echo "$program: $kind"
+            [[ $kind == *'static-pie linked'* || $kind == *'statically linked'* ]] \
+              || { echo "::error::$program is not static"; exit 1; }
+          done
       - name: Smoke test
         env:
           VERSION: ${{ steps.version.outputs.version }}
-        run: scripts/release-smoke-test.sh target/x86_64-unknown-linux-musl/release/melvor-bridge "$VERSION"
+        run: |
+          for program in melvor-bridge melvor-bot; do
+            scripts/release-smoke-test.sh "$program" "target/x86_64-unknown-linux-musl/release/$program" "$VERSION"
+          done
       - name: Package
         id: package
         env:
@@ -117,22 +105,42 @@ jobs:
         run: |
           # The workspace can hold files from an earlier job.
           rm -rf -- dist
-          # GITHUB_SHA is the commit that checkout checked out.
-          scripts/release-package.sh target/x86_64-unknown-linux-musl/release/melvor-bridge \
-            "$VERSION" "$GITHUB_SHA" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" dist
-          # `release` publishes only the tarball with this digest: another job can replace the artifact.
+          built_at=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+          for program in melvor-bridge melvor-bot; do
+            # GITHUB_SHA is the commit that checkout checked out.
+            scripts/release-package.sh "$program" "target/x86_64-unknown-linux-musl/release/$program" \
+              "$VERSION" "$GITHUB_SHA" "$built_at" "dist/$program"
+            mv -- "dist/$program/$program-x86_64-linux.tar.gz" dist/
+          done
+          cat dist/melvor-bridge/SHA256SUMS dist/melvor-bot/SHA256SUMS > dist/SHA256SUMS
+          # `release` publishes only files with these digests: another job can replace the artifact.
           export LC_ALL=C
-          sum=$(sha256sum dist/melvor-bridge-x86_64-linux.tar.gz)
-          digest=${sum%% *}
-          [[ $digest =~ ^[0-9a-f]{64}$ ]] || { echo "::error::the tarball's SHA-256 cannot be read"; exit 1; }
-          echo "sha256=$digest" >> "$GITHUB_OUTPUT"
+          digest() {
+            local sum
+            sum=$(sha256sum "$1")
+            sum=${sum%% *}
+            [[ $sum =~ ^[0-9a-f]{64}$ ]] || { echo "::error::the SHA-256 of $1 cannot be read" >&2; return 1; }
+            echo "$sum"
+          }
+          bridge=$(digest dist/melvor-bridge-x86_64-linux.tar.gz)
+          bot=$(digest dist/melvor-bot-x86_64-linux.tar.gz)
+          echo "bridge_sha256=$bridge" >> "$GITHUB_OUTPUT"
+          echo "bot_sha256=$bot" >> "$GITHUB_OUTPUT"
+          if [[ $GITHUB_EVENT_NAME == push ]]; then
+            scripts/release-changes.sh "$GITHUB_SHA" \
+              | scripts/release-notes.sh "$VERSION" bot/CHANGELOG.md bridge/CHANGELOG.md > dist/notes.md
+            notes=$(digest dist/notes.md)
+            echo "notes_sha256=$notes" >> "$GITHUB_OUTPUT"
+          fi
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: github.event_name == 'push'
         with:
           name: release
           path: |
             dist/melvor-bridge-x86_64-linux.tar.gz
+            dist/melvor-bot-x86_64-linux.tar.gz
             dist/SHA256SUMS
+            dist/notes.md
           if-no-files-found: error
 
   release:
@@ -145,25 +153,33 @@ jobs:
     steps:
       - name: Clear what an earlier job left
         run: rm -rf -- "$RUNNER_TEMP/release"
+      # The tag's commit, for the scripts.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # Outside the checkout: another job can replace the artifact, which must not overwrite the scripts.
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: release
           path: ${{ runner.temp }}/release
-      - name: Check the files and publish them
+      - name: Check the files
+        env:
+          TAG: ${{ github.ref_name }}
+          BRIDGE_SHA256: ${{ needs.build.outputs.bridge_sha256 }}
+          BOT_SHA256: ${{ needs.build.outputs.bot_sha256 }}
+          NOTES_SHA256: ${{ needs.build.outputs.notes_sha256 }}
+        run: |
+          scripts/release-version.sh "$TAG" > /dev/null
+          scripts/release-check.sh "$RUNNER_TEMP/release" "$BRIDGE_SHA256" "$BOT_SHA256" "$NOTES_SHA256"
+      - name: Publish them
         env:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
           TAG: ${{ github.ref_name }}
-          BUILD_SHA256: ${{ needs.build.outputs.sha256 }}
         run: |
-          export LC_ALL=C
+          version=$(scripts/release-version.sh "$TAG")
           cd "$RUNNER_TEMP/release"
-          asset=melvor-bridge-x86_64-linux.tar.gz
-          sums=$(< SHA256SUMS)
-          [[ $sums =~ ^[0-9a-f]{64}\ \ melvor-bridge-x86_64-linux\.tar\.gz$ ]] \
-            || { echo "::error::SHA256SUMS does not list exactly the one tarball"; exit 1; }
-          [[ $BUILD_SHA256 =~ ^[0-9a-f]{64}$ && $sums == "$BUILD_SHA256  $asset" ]] \
-            || { echo "::error::SHA256SUMS does not match the digest that build gave"; exit 1; }
-          sha256sum --check --strict SHA256SUMS
-          # An existing release makes this fail. Nothing here overwrites or deletes one.
-          gh release create "$TAG" "$asset" SHA256SUMS --repo "$REPO" --verify-tag --title "$TAG" --generate-notes
+          # An existing release makes this fail. Nothing here overwrites or deletes one. The latest: the
+          # ninja-admin panel finds the bridge's version that way.
+          gh release create "$TAG" melvor-bridge-x86_64-linux.tar.gz melvor-bot-x86_64-linux.tar.gz SHA256SUMS \
+            --repo "$REPO" --verify-tag --latest --title "Bridge and bot $version" --notes-file notes.md

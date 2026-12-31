@@ -2,13 +2,13 @@
 
 Sends what a Melvor Idle 2 character is doing to Discord: alerts as they happen (death, low food or ammo, idle, farming, ranching, a full bank) and a status when asked. The mod only reads the game. It never changes it.
 
-**Status:** early. The mod logs snapshots and alerts to `MelvorModLoader.log`. With a settings file it also connects to a bridge and sends it both. The bridge passes alerts on, reports when the game has gone, and answers `/status` in Discord with each player's own game. [docs/PLAN.md](docs/PLAN.md) has what comes next.
+**Status:** early. The mod logs snapshots and alerts to `MelvorModLoader.log`. With a settings file it also connects to a bridge and sends it both. The bridge passes alerts on, reports when the game has gone, and answers `/status` in Discord with each player's own game. A second program, the bot, keeps a card with the owner's status in a Discord channel; it has a release and a unit, but has not yet been tried against Discord. [docs/PLAN.md](docs/PLAN.md) has what comes next.
 
 ```text
 Melvor Idle 2 (PC)          bridge                     Discord
   mod  ---- WebSocket --->  alerts --> ninja-notify --> channels
                             /discord <---- HTTPS ------ /status, from each player
-                            /card <------- loopback --- a bot on the same server (to come)
+                            /card <------- loopback --- bot ---- HTTPS ---> one message in a channel
 ```
 
 | Part | What it is |
@@ -16,6 +16,7 @@ Melvor Idle 2 (PC)          bridge                     Discord
 | `mod/Core` | C#, no game reference: messages, thresholds, connection logic. Tested without the game |
 | `mod/Plugin` | C#, the Melvor Mod Loader plugin. Thin: reads the game and calls Core |
 | `bridge` | Rust: takes the mod's WebSocket, forwards alerts to `ninja-notify`, answers `/status`, gives the owner's status card on loopback |
+| `bot` | Rust: asks the bridge for the card and keeps one Discord message equal to it |
 | `contract/examples` | Example messages, read by the tests of both sides |
 
 - [docs/DESIGN.md](docs/DESIGN.md): the decisions, and what was read in the game's code
@@ -29,9 +30,9 @@ The plugin compiles against three DLLs in `/opt/melvor-refs`: a reference copy o
 
 ## CI
 
-`ci.yml` runs the same `just check` on `ngf-ci-ca1`, through a runner of this repository's own with the label `ci`, for pull requests, `main` and tags. `release.yml` also builds and tries the release there for a pull request that touches what a release is made of, and publishes nothing. That server needs the .NET 10 SDK and `/opt/melvor-refs`, both put there by hand, as on the factory's box, and also a C compiler, `file`, `curl` and `shellcheck`. The workflow adds the musl target itself; `musl-tools` is not needed there. No Windows runner is needed: the mod's DLL is the same whichever system builds it.
+`ci.yml` runs the same `just check` on `ngf-ci-ca1`, through a runner of this repository's own with the label `ci`, for pull requests, `main` and tags. `release.yml` also builds and tries the release there for a pull request that touches what a release is made of, and publishes nothing. That server needs the .NET 10 SDK and `/opt/melvor-refs`, both put there by hand, as on the factory's box, and also a C compiler, `musl-tools` (the bot's TLS compiles C), `file`, `curl`, `jq` and `shellcheck`. The workflow adds the musl target itself. No Windows runner is needed: the mod's DLL is the same whichever system builds it.
 
-`release.yml` builds and publishes a tag's release, and `deploy.yml` runs the deploys, on a second runner, with the labels `self-hosted`, `linux` and `proxmox`: Debian 13 on x86_64, with rustup, `musl-tools`, `jq`, `gh`, `file`, `curl` and `shellcheck`, a user without sudo, and no .NET.
+`release.yml` builds and publishes a tag's release of the bridge and the bot, and `deploy.yml` deploys one of them at a time (`prod` the bridge, `prod-bot` the bot), on a second runner, with the labels `self-hosted`, `linux` and `proxmox`: Debian 13 on x86_64, with rustup, `musl-tools`, `jq`, `gh`, `file`, `curl` and `shellcheck`, a user without sudo, and no .NET.
 
 `mod-release.yml` makes the mod's release. Its build job runs on `ngf-ci-ca1`, for a `mod-v*` tag and for a pull request that touches what the mod's release is made of, which publishes nothing. For a tag only, its `release` and `announce` jobs run on the `proxmox` runner.
 
@@ -81,7 +82,7 @@ The file is outside the game's folder, so the mod folder can be shared without t
 
 ## Releasing the mod
 
-The mod has its own version and tags, apart from the bridge's.
+The mod has its own version and tags, apart from the one that the bridge and the bot share ([deploy/README.md](deploy/README.md#release)).
 
 1. In a pull request, rename `## Unreleased` in `mod/CHANGELOG.md` to the new version, such as `## 0.3.0`, and raise `<Version>` in `mod/Plugin/MelvorLink.csproj` to it. Run `scripts/changelog-section.sh mod/CHANGELOG.md 0.3.0` there: it prints the release's notes, or says what is wrong.
 2. Merge it.
@@ -163,6 +164,35 @@ set -a; . ./bridge.env; set +a
 ```
 
 A service manager can read the same file, as with systemd's `EnvironmentFile=`. `GET /healthz` answers JSON with the version, such as `{"ok":true,"version":"0.2.0"}`. When the bridge runs on a server, `address` in the mod's settings is the tunnel's `wss://` address. [docs/DESIGN.md](docs/DESIGN.md#the-bridge) has its limits.
+
+## Running the bot
+
+It runs on the same server as the bridge, and needs the bridge's [card](#running-the-bridge) turned on. It is a client of Discord's HTTP API only, so Discord shows it as offline. It is released with the bridge and deployed by itself ([deploy/README.md](deploy/README.md#the-bot-once)). Building it needs a C compiler, and `musl-gcc` for a static musl build.
+
+Make an application of its own in Discord's developer portal, add its bot to the server, and let it view the channel, send messages and embed links there. It reads its settings from the environment only:
+
+| Variable | Value |
+|---|---|
+| `MELVOR_BOT_DISCORD_TOKEN` | the bot token. A secret |
+| `MELVOR_BOT_CHANNEL` | the channel's id |
+| `MELVOR_BOT_CARD_URL` | `http://127.0.0.1:8791/card`: `http://` to a loopback IP address only |
+| `MELVOR_BOT_CARD_TOKEN` | the same as `MELVOR_BRIDGE_CARD_TOKEN` |
+| `MELVOR_BOT_LISTEN` | optional, `127.0.0.1:8792`: loopback only, for `GET /healthz` |
+| `STATE_DIRECTORY` | a folder it can write, where it keeps the message's id. systemd sets it |
+
+Put the tokens in a file as for the bridge, never in a typed command:
+
+```sh
+(umask 077; touch bot.env); chmod 600 bot.env
+```
+
+```sh
+cargo build --release -p melvor-bot
+set -a; . ./bot.env; set +a
+./target/release/melvor-bot
+```
+
+[docs/DESIGN.md](docs/DESIGN.md#the-bot) has when it edits, and its limits.
 
 ## After a game update
 
