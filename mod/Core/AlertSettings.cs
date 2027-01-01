@@ -19,4 +19,6 @@ public sealed record AlertSettings
     public TimeSpan Ranching { get; init; } = TimeSpan.FromMinutes(5);
     public int BankOpenFree { get; init; } = 5;
     public int BankResolveFree { get; init; } = 8;
+    /// <summary>The groups whose alerts are not sent.</summary>
+    public AlertGroup Off { get; init; }
 }

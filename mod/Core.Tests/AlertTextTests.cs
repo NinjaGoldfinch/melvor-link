@@ -6,6 +6,15 @@ namespace MelvorLink.Core.Tests;
 
 public class AlertTextTests
 {
+    [Fact]
+    public void SwitchedOffNamesOnlyTheCharacterAndTheActivity()
+    {
+        (string title, string? body) = AlertText.SwitchedOff("Hero", new ActionInfo("MelvorBase:Woodcutting", "Oak"));
+
+        Assert.Equal("🔕 Alert switched off", title);
+        Assert.Equal("Hero · Woodcutting: Oak", body);
+    }
+
     static readonly DateTimeOffset Base = new(2026, 12, 29, 2, 51, 0, TimeSpan.FromHours(13));
 
     [Theory]

@@ -446,6 +446,9 @@ public static class AlertText
     public static (string Title, string? Body) RanchingResolved(string character, ActionInfo? action) =>
         ("✅ Ranching is fine again", Body([], character, action));
 
+    public static (string Title, string? Body) SwitchedOff(string character, ActionInfo? action) =>
+        ("🔕 Alert switched off", Body([], character, action));
+
     public static (string Title, string? Body) CharacterClosed(string character) =>
         ("✅ Character closed", Body([], character, action: null));
 

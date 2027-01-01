@@ -6,7 +6,9 @@ The owner's standing rules for the factory's plan reviewer and pull request revi
 - A build proves that a name exists, not that it means what it says. Where the game has the same name on two objects, such as `plot.CanPlant` and `plot.State.CanPlant`, check in docs/DESIGN.md that the right one is read.
 - The pull request says what the owner must look at in the game, as a short list: the screen to open, the field in the log and what they should show.
 - A plan or change that learns something new about the game adds it to docs/DESIGN.md in the same pull request, and says whether it was read in the code, seen in the game or assumed.
-- The mod only reads. Refuse any call that changes the game, a save or a setting, and any message that could cause one.
+- Refuse any call that changes the game, a save or a game setting, and any message that could cause one.
+- The mod writes in one place only, its own folder `MelvorLink` in the application data folder, to save `settings.json` there when the player saves in the mod's own window. Refuse any creating, changing or deleting of a file outside that folder, and any write that a message from the bridge or a game event could cause.
+- Refuse a token or an address in a log line, a reason, an exception's text or a `ToString`.
 - Game and Godot objects are used only in the `Frame` event. Refuse a change that hands one to another thread or keeps one in a snapshot: a snapshot holds plain values, and its lists are built at once.
 - A handler of a game event never throws, never blocks and does not assume the game's main thread: offline progress raises events on another one.
 - Logic is in `mod/Core` with tests. A condition, a sum or a threshold in `mod/Plugin` that could be in Core is a finding.
