@@ -25,8 +25,11 @@ public sealed class LoadedSettings(AlertSettings alerts, Uri? address, Token? to
     public IReadOnlyList<string> Log { get; } = log;
 }
 
-/// <summary>Reads MelvorLink/settings.json. Nothing here throws, and nothing writes the file.</summary>
-public static class SettingsFile
+/// <summary>
+/// Reads MelvorLink/settings.json, and writes it when the player saves (SettingsSave.cs). Nothing here throws,
+/// and loading writes nothing.
+/// </summary>
+public static partial class SettingsFile
 {
     public const int MaxBytes = 64 * 1024;
 
@@ -170,9 +173,12 @@ public static class SettingsFile
         // Applied at the end: a key given twice counts as its last value, a wrong one as the default.
         var given = new Dictionary<Number, int>();
 
+        JsonElement? off = null;
         foreach (JsonProperty property in alerts.EnumerateObject())
         {
-            if (Numbers.FirstOrDefault(n => n.Key == property.Name) is not { } number)
+            if (property.Name == "off")
+                off = property.Value;
+            else if (Numbers.FirstOrDefault(n => n.Key == property.Name) is not { } number)
                 log.Add($"Settings error: unknown key alerts.{Shown(property.Name)}.");
             else if (property.Value.ValueKind == JsonValueKind.Number
                 && property.Value.TryGetInt32(out int value) && value >= number.Min && value <= number.Max)
@@ -185,7 +191,41 @@ public static class SettingsFile
             }
         }
         foreach ((Number number, int value) in given) settings = number.Set(settings, value);
+        if (off is { } list) settings = settings with { Off = ReadOff(list, log) };
         return Consistent(settings, log);
+    }
+
+    // No line holds an entry's text, which is a value from the file.
+    static AlertGroup ReadOff(JsonElement list, List<string> log)
+    {
+        if (list.ValueKind != JsonValueKind.Array)
+        {
+            log.Add("Settings error: alerts.off must be a list of group names. The default is used.");
+            return AlertGroup.None;
+        }
+
+        AlertGroup off = AlertGroup.None;
+        int entry = 0;
+        foreach (JsonElement item in list.EnumerateArray())
+        {
+            entry++;
+            AlertGroup group = AlertGroup.None;
+            try
+            {
+                if (item.ValueKind == JsonValueKind.String) group = AlertGroups.Named(item.GetString()!);
+            }
+            catch (InvalidOperationException)
+            {
+                // Half a surrogate pair, which is no group's name.
+            }
+
+            if (group == AlertGroup.None)
+                log.Add($"Settings error: alerts.off, entry {entry} is not the name of a group.");
+            else if ((off & group) != 0)
+                log.Add($"Settings error: alerts.off, entry {entry} is there twice.");
+            off |= group;
+        }
+        return off;
     }
 
     // Each resolving limit must be further out than its opening one.
@@ -227,7 +267,7 @@ public static class SettingsFile
     }
 
     // ws:// carries the token in the clear, so it may only go to this computer.
-    static Uri? CheckAddress(string text)
+    internal static Uri? CheckAddress(string text)
     {
         if (text.Contains('?') || text.Contains('#')) return null;
         if (!Uri.TryCreate(text, UriKind.Absolute, out Uri? address)

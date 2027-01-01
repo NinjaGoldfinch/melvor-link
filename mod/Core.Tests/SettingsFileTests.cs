@@ -40,7 +40,7 @@ public sealed class SettingsFileTests : IDisposable
             { "settle_seconds": 11, "gap_seconds": 12, "supply_open_minutes": 13, "supply_resolve_minutes": 14,
               "supply_open_quantity": 15, "supply_resolve_quantity": 16, "rune_resolve_casts": 17, "idle_seconds": 18,
               "farming_seconds": 19, "wine_open_hours": 20, "wine_resolve_hours": 21, "ranching_minutes": 22,
-              "bank_open_free": 23, "bank_resolve_free": 24 }
+              "bank_open_free": 23, "bank_resolve_free": 24, "off": ["death", "bank"] }
             """));
 
         Assert.Empty(loaded.Log);
@@ -64,6 +64,7 @@ public sealed class SettingsFileTests : IDisposable
                 Ranching = TimeSpan.FromMinutes(22),
                 BankOpenFree = 23,
                 BankResolveFree = 24,
+                Off = AlertGroup.Death | AlertGroup.Bank,
             },
             loaded.Alerts);
         // A new number of AlertSettings needs a key, and a line above (except SupplyArmTime, which is not in the file).
@@ -75,6 +76,51 @@ public sealed class SettingsFileTests : IDisposable
             else
                 Assert.NotEqual(property.GetValue(defaults), property.GetValue(loaded.Alerts));
         }
+    }
+
+    [Fact]
+    public void ReadsEveryGroupThatIsOff()
+    {
+        LoadedSettings loaded = Parse(With("""
+            { "off": ["death", "supplies", "idle", "farming", "wine", "ranching", "bank", "slayer"] }
+            """));
+
+        Assert.Empty(loaded.Log);
+        Assert.Equal(AlertGroups.All, loaded.Alerts.Off);
+    }
+
+    [Theory]
+    [InlineData("\"bank\"")]
+    [InlineData("null")]
+    [InlineData("{ \"bank\": true }")]
+    public void OffThatIsNotAListIsAnError(string value)
+    {
+        LoadedSettings loaded = Parse(With($$"""{ "off": {{value}}, "idle_seconds": 20 }"""));
+
+        Assert.Equal(["Settings error: alerts.off must be a list of group names. The default is used."], loaded.Log);
+        Assert.Equal(AlertGroup.None, loaded.Alerts.Off);
+        Assert.Equal(TimeSpan.FromSeconds(20), loaded.Alerts.Idle);
+    }
+
+    [Fact]
+    public void AWrongOrRepeatedGroupIsAnErrorAndTheRestCounts()
+    {
+        LoadedSettings loaded = Parse(With($$"""
+            { "off": ["bank", "{{Secret}}", "bank", 7, "\ud800", "Idle", "wine"] }
+            """));
+
+        Assert.Equal(AlertGroup.Bank | AlertGroup.Wine, loaded.Alerts.Off);
+        Assert.Equal(
+            [
+                "Settings error: alerts.off, entry 2 is not the name of a group.",
+                "Settings error: alerts.off, entry 3 is there twice.",
+                "Settings error: alerts.off, entry 4 is not the name of a group.",
+                "Settings error: alerts.off, entry 5 is not the name of a group.",
+                "Settings error: alerts.off, entry 6 is not the name of a group.",
+            ],
+            loaded.Log);
+        AssertNoToken(loaded);
+        Assert.NotNull(loaded.Token);
     }
 
     [Fact]
