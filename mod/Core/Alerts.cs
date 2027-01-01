@@ -155,7 +155,8 @@ public sealed class Alerts(string session, AlertSettings? settings = null)
                 _baitTracker.Rearm(open.ItemId!, open.Action);
                 break;
             case AlertName.Mill:
-                _millRecipeId = open.ItemId;
+                // What TrackMill has recorded since, while the alerts settled, is newer.
+                _millRecipeId ??= open.ItemId;
                 break;
             case AlertName.BankFull:
                 _toldLostItems.Clear();

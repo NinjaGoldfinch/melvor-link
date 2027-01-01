@@ -565,6 +565,27 @@ public class BridgeConnectionTests
     [InlineData(Changed.Address)]
     [InlineData(Changed.Token)]
     [InlineData(Changed.Both)]
+    public async Task AChangeJustAfterTheConnectFinishedSendsNoOldHello(Changed what)
+    {
+        var bridge = new Harness();
+        var steps = new Steps();
+        steps.Run(() => _ = bridge.Connection.RunAsync());
+        FakeSocket old = await bridge.Socket();
+        old.Connected.SetResult(true);
+        // The connect has finished, and the connection has not yet gone on to its hello.
+        await steps.Posted();
+
+        Change(bridge, what);
+
+        await steps.Until(() => old.HasSend || bridge.Opened.Count == 2);
+        Assert.False(old.HasSend);
+        Assert.True(old.Disposed);
+    }
+
+    [Theory(Timeout = Guard)]
+    [InlineData(Changed.Address)]
+    [InlineData(Changed.Token)]
+    [InlineData(Changed.Both)]
     public async Task AChangeWhileConnectedSendsTheOpenAlertsToTheNewOneAndStartsThePausesAgain(Changed what)
     {
         var bridge = new Harness();

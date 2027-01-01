@@ -298,6 +298,51 @@ public class AlertGroupsTests
         Assert.Equal("open", Assert.Single(alerts.Update(Bank(At(2), 97))).State);
     }
 
+    static readonly AlertSettings Settling = Quick with
+    {
+        Settle = TimeSpan.FromSeconds(30),
+        Gap = TimeSpan.FromSeconds(60),
+    };
+
+    static Snapshot Milling(int seconds, string recipe, bool active) => Snap(
+        Noon.AddSeconds(seconds),
+        farming: new FarmingInfo(0, 0, 0, 1, null, [], [], new MillInfo(active, false, recipe) { RecipeId = recipe }));
+
+    [Fact]
+    public void SwitchedOnWhileSettlingTheMillThatRunsNowIsStillTracked()
+    {
+        var alerts = new Alerts("s1", Settling with { Off = AlertGroup.Farming });
+        alerts.Update(Milling(0, "flour", true));
+        alerts.Update(Milling(30, "flour", true));
+        Assert.Empty(alerts.Update(Milling(35, "flour", false)));
+        // After a gap another recipe runs, while the alert for the first is still held.
+        alerts.Update(Milling(600, "bread", true));
+        Assert.Empty(alerts.Use(Settling, Noon.AddSeconds(601)));
+        alerts.Update(Milling(605, "bread", false));
+
+        AlertEvent opened = Assert.Single(alerts.Update(Milling(630, "bread", false)));
+        Assert.Equal("farming.mill_stopped", opened.Kind);
+        Assert.Equal("open", opened.State);
+    }
+
+    static Snapshot Bait(int seconds, string target, int bait) => Snap(
+        Noon.AddSeconds(seconds),
+        new ActionInfo("MelvorBase:Fishing", target, Bait: new HeldItem("worm", "Worm", bait)));
+
+    [Fact]
+    public void SwitchedOnAfterTheActivityChangedTheOldBaitIsNotArmedForTheNewOne()
+    {
+        var alerts = new Alerts("s1", Settling with { Off = AlertGroup.Supplies });
+        alerts.Update(Bait(0, "Trout", 5));
+        alerts.Update(Bait(30, "Trout", 5));
+        Assert.Empty(alerts.Update(Bait(35, "Trout", 0)));
+        // After a gap the fish is another, while the alert for the first is still held.
+        alerts.Update(Bait(600, "Salmon", 0));
+        Assert.Empty(alerts.Use(Settling, Noon.AddSeconds(601)));
+
+        Assert.Empty(alerts.Update(Bait(630, "Salmon", 0)));
+    }
+
     [Fact]
     public void ADeathWithDeathOffStillHoldsBackTheIdleAlert()
     {
