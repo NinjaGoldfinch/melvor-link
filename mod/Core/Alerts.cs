@@ -27,7 +27,7 @@ public sealed class Alerts(string session, AlertSettings? settings = null)
     readonly HeldSupplyTracker _foodTracker = new();
     readonly HeldSupplyTracker _baitTracker = new();
 
-    readonly Dictionary<string, long> _nextId = new(StringComparer.Ordinal);
+    long _nextId;
     string? _character;
     DateTimeOffset? _first;
     DateTimeOffset? _last;
@@ -1287,19 +1287,15 @@ public sealed class Alerts(string session, AlertSettings? settings = null)
         List<AlertEvent> events, string name, string kind, string severity, string? state, string? dedupeKey,
         string title, string? body, Dictionary<string, object?> fields, DateTimeOffset occurredAt)
     {
-        // Made also when held back, so that its number is used.
+        // Made also when held back, so that its number is used and later ids are the same as with all on.
         AlertEvent alert = NewEvent(name, kind, severity, state, dedupeKey, title, body, fields, occurredAt);
         if ((_settings.Off & AlertGroups.Of(name)) == 0) events.Add(alert);
     }
 
     AlertEvent NewEvent(
         string name, string kind, string severity, string? state, string? dedupeKey,
-        string title, string? body, Dictionary<string, object?> fields, DateTimeOffset occurredAt)
-    {
-        long number = _nextId.GetValueOrDefault(name) + 1;
-        _nextId[name] = number;
-        return new(1, $"{session}:{name}:{number}", Service, kind, severity, state, dedupeKey, title, fields, occurredAt, body);
-    }
+        string title, string? body, Dictionary<string, object?> fields, DateTimeOffset occurredAt) =>
+        new(1, $"{session}:{name}:{++_nextId}", Service, kind, severity, state, dedupeKey, title, fields, occurredAt, body);
 
     static string DedupeKey(string character, string name) => $"{Service}:{character}:{name}";
 

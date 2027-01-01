@@ -150,7 +150,7 @@ The numbers in the example are the defaults. All are whole numbers.
 - Switched off while the game runs, each open alert of the group resolves once (`🔕 Alert switched off`). Nothing else is reset.
 - Switched on again, an alert opens at the next snapshot when its opening condition holds and its own waiting time has passed. One that is between its opening and its resolving limit does not open. `bank_full` then names the lost items again, so `bank_lost` does not open with it.
 - New limits count from the next snapshot, and an open alert stays open until its resolving limit is met.
-- Each alert's name has its own count in `data.id` (`<session>:<name>:<count>`), so what one group does never changes another's ids.
+- The count in `data.id` (`<session>:<name>:<count>`) is one for all alerts. An alert that is held back takes its number too, so a group that is off from the start changes no other group's ids. Switching while the game runs can move the later numbers: each `switched off` takes one, and so does an alert that opens again.
 
 ### Saving the file
 

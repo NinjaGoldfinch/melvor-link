@@ -119,6 +119,10 @@ public class AlertGroupsTests
         .Where(e => AlertGroups.Of(Name(e)) != group)
         .Select(e => JsonSerializer.Serialize(e, Wire.Options));
 
+    // Without the number of the id, which is one count for all alerts.
+    static IEnumerable<string> Unnumbered(IEnumerable<AlertEvent> events, AlertGroup group) =>
+        Others(events.Select(e => e with { Id = $"s1:{Name(e)}" }), group);
+
     static List<AlertEvent> Run(Alerts alerts, int from, int to)
     {
         var events = new List<AlertEvent>();
@@ -196,7 +200,8 @@ public class AlertGroupsTests
             });
             Assert.Empty(alerts.Use(Off(group), At(i)));
             List<AlertEvent> after = Run(alerts, i, Script.Length);
-            Assert.Equal(Others(baseline, group), Others(before.Concat(after), group));
+            // Each "switched off" takes a number, so later ids are further on.
+            Assert.Equal(Unnumbered(baseline, group), Unnumbered(before.Concat(after), group));
             after.AddRange(alerts.Closed(At(Script.Length)));
             Assert.DoesNotContain(after, e => AlertGroups.Of(Name(e)) == group);
         }
@@ -207,15 +212,22 @@ public class AlertGroupsTests
     public void SwitchingOnHalfWayChangesNoOtherGroup(AlertGroup group)
     {
         List<AlertEvent> baseline = Run(new Alerts("s1", Quick), 0, Script.Length);
+        int sameIds = 0;
         for (int i = 1; i < Script.Length; i++)
         {
+            bool nothingOpen = !OpenAfter(Run(new Alerts("s1", Quick), 0, i), group).Any();
             var alerts = new Alerts("s1", Off(group));
             List<AlertEvent> events = Run(alerts, 0, i);
             Assert.Empty(alerts.Use(Quick, At(i)));
             events.AddRange(Run(alerts, i, Script.Length));
 
+            Assert.Equal(Unnumbered(baseline, group), Unnumbered(events, group));
+            // An alert that was open while off opens again, or ends untold, and that moves the count.
+            if (!nothingOpen) continue;
             Assert.Equal(Others(baseline, group), Others(events, group));
+            sameIds++;
         }
+        Assert.NotEqual(0, sameIds);
     }
 
     [Theory]
