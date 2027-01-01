@@ -8,7 +8,7 @@
 - Put logic in `mod/Core`, with tests. `mod/Plugin` only reads the game and calls Core.
 - The network's thread never touches a game or Godot object. Reads happen in the loader's `Frame` event.
 - A handler of a game event never throws, never blocks and can run on the game's background thread.
-- The mod only reads. No message may change the game.
+- The mod only reads the game. No message may change the game. The mod writes in one place only, its own folder MelvorLink in the application data folder, to save settings.json there, and only when the player saves in the mod's own window. No message from the bridge and no game event may cause a write.
 - Compare ids, never names: names are translated.
 - A pull request adds its line to the changelog of the part it changes, under `## Unreleased`, and never to another's: `mod/CHANGELOG.md` for what a player sees in the mod, `bot/CHANGELOG.md` for what a reader of the card sees, `bridge/CHANGELOG.md` for what changes for whoever runs the bridge.
 - A change to a message changes `contract/examples` in the same pull request, so both sides' tests see it.

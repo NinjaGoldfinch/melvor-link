@@ -30,6 +30,7 @@ The `data` of an alert holds `body`, a short plain-text summary that the bridge 
 - Names from the game have control characters, line breaks and direction controls removed, and are cut to 50 characters without splitting a surrogate pair; missing or blank names fall back to the id's part after the colon. Titles are cut at 200 characters and bodies at 600, dropping whole detail lines from the end and never the last line.
 - The last line of each `body`, after an empty line, is `<character> · <skill>: <target>`, omitting `: <target>` without a target and showing only `<character>` when nothing runs (or for a death or closed character). `MelvorBase:Combat` is `Fighting`; other skills use the matching `name` in `action.skills`, else the id's part after the colon.
 - Numbers use commas (`N0`, invariant culture). Time left is rounded down to at most one unit (`less than a minute`, else `about N minute(s)/hour(s)/day(s)`), with the 12-hour clock time in brackets under 24 hours in the snapshot's own offset and never by the PC's culture. Idle duration uses at most two neighbouring units (days, hours, minutes), rounded down, and is given only when the mod saw that skill and target start, counting to the last snapshot that had it.
+- **Proposed:** an alert that was open when its group was switched off resolves with `🔕 Alert switched off`, no detail lines and the usual last line.
 - Accepted readings and limits: `Next` lines, restocked lines and idle durations carry no clock time; times round down (23 hours 59 minutes is `about 23 hours`); a gap over 30 seconds or clock set-back forgets an activity's start so an idle alert after a gap has no duration; a daylight-saving change during the time left puts the clock time an hour off; with no food selected while some is in the bank, today's condition still treats it as none left, so a low food alert resolves as `has run out` when deselected.
 
 Each periodic alert speaks once when it opens (`state: "open"`) and once when it resolves (`state: "resolved"`). The alerts with two levels (`food`, `ammo`, `runes`, `wine`, `bank`) split their worse state into a separate alert (`food_out`, `ammo_out`, `runes_out`, `wine_out`, `bank_full`) with its own `dedupe_key` ending in that name (`melvor-idle-2:<character>:<name>`), because an open event for an already open incident posts nothing new in Discord or on the phone (read in `ninja-notify`, commit 5bbcad2). The kinds are `combat.food_low`/`combat.food_out`, `combat.ammo_low`/`combat.ammo_out`, `combat.runes_low`/`combat.runes_out`, `farming.wine_low`/`farming.wine_out`, and `bank.nearly_full`/`bank.full`. When a worse alert opens while the low one is open, the low alert resolves first in the same update (`🛑 <item> has run out`, or `🛑 Bank is full` for the bank), then the worse alert opens. While the worse alert is open, the low one does not open. Getting better without resolving sends nothing and keeps the worse alert open until its resolving condition holds. A death emits one `error` event with `state: null` and `dedupe_key: null`, names the enemy from the last snapshot's `action.target` while fighting (`MelvorBase:Combat`) and the lost item's translated name when given, and clears the idle tracker's seen-action flag so no idle alert follows until another action starts and stops.
@@ -82,7 +83,7 @@ Anything else the mod receives, broken JSON and unknown types included, is ignor
 
 ## Settings file
 
-**Proposed.** `MelvorLink/settings.json` in the user's application data folder (on Windows `%APPDATA%`). It is outside the game's folder, so a mod folder can be shared without the token. The mod reads it once, when it loads, and never creates or changes it. It is UTF-8, or UTF-16 with a byte order mark, and at most 64 KB.
+**Proposed.** `MelvorLink/settings.json` in the user's application data folder (on Windows `%APPDATA%`). It is outside the game's folder, so a mod folder can be shared without the token. The mod reads it when it loads, and writes it only when the player saves ([Saving the file](#saving-the-file)). It is UTF-8, or UTF-16 with a byte order mark, and at most 64 KB.
 
 ```json
 {
@@ -102,7 +103,8 @@ Anything else the mod receives, broken JSON and unknown types included, is ignor
     "wine_resolve_hours": 18,
     "ranching_minutes": 5,
     "bank_open_free": 5,
-    "bank_resolve_free": 8
+    "bank_resolve_free": 8,
+    "off": []
   }
 }
 ```
@@ -129,6 +131,43 @@ The numbers in the example are the defaults. All are whole numbers.
 - An unknown key is an error in the log that names it, and the rest still counts. A value of the wrong type or out of range is an error, and that value gets its default. Broken JSON, or a file that cannot be read, is an error, with the defaults and no connection.
 - No log line repeats a value from the file.
 
+### Groups of alerts
+
+**Proposed.** `off` in `alerts` lists the groups whose alerts are not wanted; it is empty by default. A value that is not a list is an error and no group is off. An entry that is not a group's name, or that is there twice, is an error that gives its position and never its text, and the other entries count.
+
+| Group | Alerts |
+|---|---|
+| `death` | `death` |
+| `supplies` | `food`, `food_out`, `ammo`, `ammo_out`, `runes`, `runes_out`, `supply`, `bait_out`, `bonfire` |
+| `idle` | `idle` |
+| `farming` | `farming`, `farm_failing`, `mill` |
+| `wine` | `wine`, `wine_out`, `feed`, `feed_out` |
+| `ranching` | `ranching` |
+| `bank` | `bank`, `bank_full`, `bank_lost` |
+| `slayer` | `slayer` |
+
+- An alert of a group that is off is never sent or logged, open or resolved. What `Alerts` tracks goes on, so the other groups behave the same, `farm_failing` included, which waits for a wine that ran out whether or not `wine` is on.
+- Switched off while the game runs, each open alert of the group resolves once (`🔕 Alert switched off`). Nothing else is reset.
+- Switched on again, an alert opens at the next snapshot when its opening condition holds and its own waiting time has passed. One that is between its opening and its resolving limit does not open. `bank_full` then names the lost items again, so `bank_lost` does not open with it.
+- New limits count from the next snapshot, and an open alert stays open until its resolving limit is met.
+- Each alert's name has its own count in `data.id` (`<session>:<name>:<count>`), so what one group does never changes another's ids.
+
+### Saving the file
+
+**Agreed** (the owner, 2026-12-31): there is a settings window in the game, and it may write the mod's own settings file. The game, its saves and its settings stay read-only. The window itself comes with the next change.
+
+**Proposed.** How `mod/Core` writes it:
+
+- A save holds only what the player changed, out of `address`, `token`, `off`, `supply_open_minutes`, `idle_seconds`, `farming_seconds`, `wine_open_hours`, `ranching_minutes` and `bank_open_free`. The file is read again, only those keys change, and every other key and value stays, unknown ones included. The folder and the file are made when they are missing.
+- The checks are those of reading. Spaces and line breaks around the address and the token are taken off. A token that is saved must also be what the bridge takes: 32 to 1024 ASCII letters, digits and `-._~+/=`, and not the made-up one of the examples. Reading does not check this.
+- When `supply_open_minutes`, `wine_open_hours` or `bank_open_free` reaches its resolving limit, that one is raised to one and a half times the opening one, rounded up (at least one more), within its range. An opening limit that leaves no room is refused.
+- Nothing is written over a file that cannot be read, is over 64 KB, is not valid JSON or one object, or has a key twice at any depth (reading takes the last value), nor when `alerts` is there, is no object and must change. A file that is empty or only white space counts as `{}`.
+- A settings file that is a link is refused, a dangling one too: a move would replace the link and leave the old token where nothing reads it.
+- It writes UTF-8 without a byte order mark, indented, at most 64 KB, and only after reading the new bytes as a reader would and finding each change in force. The bytes go to `settings.json.<32 hex digits>.tmp` in the same folder, are flushed to the disk and moved over the old file. A failure leaves the old file whole and removes the new one. A save first removes files of exactly that name form that an earlier, crashed save left. Where Unix modes exist, the file and a new folder are for their owner only.
+- A second save while one runs is refused at once. A save gives back the settings now in force, or a reason for the window, which holds no token and no address.
+
+Tried with made-up data on 2027-01-01 (New Zealand time), on Linux, with the .NET SDK 10.0.116 in the review of the plan's approval and 10.0.405 in the plan review: `JsonNode` throws for a key twice at the top but writes a nested one back as it is; `AllowDuplicateProperties = false` refuses it at any depth; half a surrogate pair parses and then fails the write; a move over a link replaces the link; the moved file has the new file's mode.
+
 ## Connection
 
 **Proposed.**
@@ -145,12 +184,22 @@ The numbers in the example are the defaults. All are whole numbers.
 - The mod does no closing handshake: it aborts the socket, and the bridge should treat that as normal.
 - The mod follows no redirect, uses no proxy for `ws://`, and sends the fixed `User-Agent` `melvor-link` and no `Origin`.
 - While it keeps failing for the same reason, it logs at most once every 10 minutes.
+- The address and the token can be changed while the mod runs, or given for the first time when it loaded without them. The present connection ends, there is no pause, the pauses and the log limit start afresh, and what waits, open alerts included, goes to the new address. The two always change together, and the old token is not sent again. The same ones again change nothing. Without one of them there is no connection.
+- The connection takes only an address that the settings file would take, whoever gives it: `ws://` carries the token in the clear.
+- Its state can be read on any thread: not set up, connecting, connected and since when, refused token, or not connected with the reason as in the log (`the bridge is restarting` for 1001), the last two with the time of the next attempt. It is connected only once the connection has lasted 3 seconds after `hello`, because a refused token closes it just after `hello`.
+- Neither a change nor reading the state blocks the caller, which is the game's main thread.
 
 Accepted limits:
 
 - There is no acknowledgement, so an alert sent just as the connection breaks can be lost. An open one is repeated after reconnecting; a death or a "resolved" is not.
 - The bridge can get the same `data.id` twice, or a "resolved" for an alert it never saw open.
 - While the bridge refuses the token, each attempt still sends what waits, so deaths and "resolved" alerts from that time are lost. Open ones are repeated.
+- "Connected" means only that a WebSocket has stayed open for 3 seconds after `hello`. The bridge confirms nothing, so a mistyped `wss://` address of another server gets the token and can read as connected.
+- A `hello` whose send had begun when the settings changed can still reach the old address, never the new one.
+- A death that already waits is still sent after `death` is switched off.
+- A save puts the whole file in force, as a restart would, so an address or a token edited by hand since the game started is used from then on too.
+- Another program that changes the file between a save's read and its move loses its change.
+- A crash in the middle of a save can leave the new file behind until the next save. Permissions set by hand on the old file are not carried over.
 
 ## The bridge
 

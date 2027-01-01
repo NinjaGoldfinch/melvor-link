@@ -513,6 +513,326 @@ public class BridgeConnectionTests
         Assert.StartsWith("Lost the connection", bridge.Lines[3]);
     }
 
+    const string OtherSecret = "another-made-up-token-for-tests";
+    static readonly Uri OtherAddress = new("wss://other.example/mod");
+    static readonly TimeSpan ThreeSeconds = TimeSpan.FromSeconds(3);
+
+    /// <summary>The address and the token of a socket's hello, and that they were given together.</summary>
+    static async Task<FakeSocket> HelloTo(Harness bridge, Uri address, string secret)
+    {
+        FakeSocket socket = await bridge.Socket();
+        socket.Connected.SetResult(true);
+        JsonElement hello = await socket.Sent();
+        Assert.Equal("hello", Type(hello));
+        Assert.True(hello.GetProperty("token").GetString() == secret, "another token");
+        Assert.Equal(address, bridge.Opened.Single(opened => opened.Socket == socket).Address);
+        return socket;
+    }
+
+    public enum Changed { Address, Token, Both }
+
+    static (Uri Address, string Secret) Next(Changed what) => (
+        what == Changed.Token ? Harness.Address : OtherAddress,
+        what == Changed.Address ? Harness.Secret : OtherSecret);
+
+    static void Change(Harness bridge, Changed what)
+    {
+        (Uri address, string secret) = Next(what);
+        bridge.Connection.Use(address, new Token(secret));
+    }
+
+    [Theory(Timeout = Guard)]
+    [InlineData(Changed.Address)]
+    [InlineData(Changed.Token)]
+    [InlineData(Changed.Both)]
+    public async Task AChangeWhileConnectingStartsAgainAtOnce(Changed what)
+    {
+        var bridge = new Harness();
+        bridge.Start();
+        FakeSocket old = await bridge.Socket();
+
+        Change(bridge, what);
+
+        (Uri address, string secret) = Next(what);
+        await HelloTo(bridge, address, secret);
+        Assert.True(old.Disposed);
+        Assert.False(old.HasSend);
+        Assert.False(bridge.Pausing);
+        Assert.Equal("The settings have changed. Connecting to the bridge again.", bridge.Lines[0]);
+    }
+
+    [Theory(Timeout = Guard)]
+    [InlineData(Changed.Address)]
+    [InlineData(Changed.Token)]
+    [InlineData(Changed.Both)]
+    public async Task AChangeWhileConnectedSendsTheOpenAlertsToTheNewOneAndStartsThePausesAgain(Changed what)
+    {
+        var bridge = new Harness();
+        bridge.Start();
+        // Two failures first, so that the pauses have grown.
+        foreach (int _ in new[] { 1, 2 })
+        {
+            (await bridge.Socket()).Connected.SetException(new IOException());
+            await bridge.Paused();
+        }
+        FakeSocket old = await bridge.Connected();
+        bridge.Connection.AlertRaised(Alert("food", "food"));
+        Assert.Equal("food", DataId(await old.Sent()));
+        await bridge.Time.Stopped(TenSeconds);
+
+        Change(bridge, what);
+
+        (Uri address, string secret) = Next(what);
+        FakeSocket socket = await HelloTo(bridge, address, secret);
+        Assert.True(old.Disposed);
+        Assert.False(old.HasSend);
+        Assert.Equal("snapshot", Type(await socket.Sent()));
+        Assert.Equal("food", DataId(await socket.Sent()));
+        await socket.Close();
+        Assert.Equal(8, await bridge.Paused());
+    }
+
+    [Theory(Timeout = Guard)]
+    [InlineData(Changed.Address)]
+    [InlineData(Changed.Token)]
+    [InlineData(Changed.Both)]
+    public async Task AChangeInTheMiddleOfASendKeepsTheAlertAndUsesTheOldTokenNoMore(Changed what)
+    {
+        var bridge = new Harness();
+        bridge.Start();
+        FakeSocket old = await bridge.Connected();
+        bridge.Connection.AlertRaised(Alert("death", null, null));
+        Send unfinished = await old.Sending();
+
+        Change(bridge, what);
+
+        (Uri address, string secret) = Next(what);
+        FakeSocket socket = await HelloTo(bridge, address, secret);
+        Assert.True(old.Disposed);
+        Assert.True(unfinished.Done.Task.IsFaulted);
+        Assert.False(old.HasSend);
+        Assert.Equal("snapshot", Type(await socket.Sent()));
+        Assert.Equal("death", DataId(await socket.Sent()));
+        Assert.Equal(2, bridge.Opened.Count);
+    }
+
+    [Fact(Timeout = Guard)]
+    public async Task AChangeDuringTheWaitForACloseReasonDoesNotWaitForIt()
+    {
+        var bridge = new Harness();
+        bridge.Start();
+        FakeSocket old = await bridge.Connected();
+        bridge.Connection.AlertRaised(Alert("death", null, null));
+        (await old.Sending()).Done.SetException(new IOException());
+        await bridge.Time.Started(TimeSpan.FromSeconds(1));
+
+        Change(bridge, Changed.Both);
+
+        await HelloTo(bridge, OtherAddress, OtherSecret);
+        Assert.True(old.Disposed);
+        Assert.False(bridge.Pausing);
+    }
+
+    [Fact(Timeout = Guard)]
+    public async Task AChangeWhilePausingConnectsAtOnceAndTheOldPauseDoesNothing()
+    {
+        var bridge = new Harness();
+        bridge.Start();
+        (await bridge.Socket()).Connected.SetException(new IOException());
+        (TimeSpan _, TaskCompletionSource<bool> over) = await bridge.Pause();
+
+        Change(bridge, Changed.Both);
+
+        FakeSocket socket = await HelloTo(bridge, OtherAddress, OtherSecret);
+        over.SetResult(true);
+        Assert.Equal("snapshot", Type(await socket.Sent()));
+        bridge.Connection.AlertRaised(Alert("next", null, null));
+        Assert.Equal("next", DataId(await socket.Sent()));
+        Assert.Equal(2, bridge.Opened.Count);
+        await socket.Close();
+        Assert.Equal(8, await bridge.Paused());
+    }
+
+    [Fact(Timeout = Guard)]
+    public async Task TheSameSettingsAgainDoNothing()
+    {
+        var bridge = new Harness();
+        bridge.Start();
+        FakeSocket socket = await bridge.Connected();
+
+        bridge.Connection.Use(new Uri("WSS://BRIDGE.EXAMPLE:8790/"), new Token(Harness.Secret));
+
+        bridge.Connection.AlertRaised(Alert("next", null, null));
+        Assert.Equal("next", DataId(await socket.Sent()));
+        Assert.False(socket.Disposed);
+        Assert.Single(bridge.Opened);
+    }
+
+    [Fact(Timeout = Guard)]
+    public async Task CanBeGivenItsSettingsLater()
+    {
+        var bridge = new Harness(setUp: false);
+        Assert.Equal(new ConnectionState(ConnectionStatus.NotSetUp), bridge.Connection.State);
+        bridge.Connection.AlertRaised(Alert("food", "food"));
+        bridge.Start();
+
+        bridge.Connection.Use(OtherAddress, new Token(OtherSecret));
+
+        FakeSocket socket = await HelloTo(bridge, OtherAddress, OtherSecret);
+        Assert.Equal("snapshot", Type(await socket.Sent()));
+        Assert.Equal("food", DataId(await socket.Sent()));
+        Assert.Single(bridge.Opened);
+    }
+
+    [Fact(Timeout = Guard)]
+    public async Task WithoutSettingsAgainTheConnectionEndsUntilTheyAreGiven()
+    {
+        var bridge = new Harness();
+        bridge.Start();
+        FakeSocket socket = await bridge.Connected();
+
+        bridge.Connection.Use(null, null);
+
+        Assert.Equal(new ConnectionState(ConnectionStatus.NotSetUp), bridge.Connection.State);
+        bridge.Connection.Use(OtherAddress, new Token(OtherSecret));
+        await HelloTo(bridge, OtherAddress, OtherSecret);
+        Assert.True(socket.Disposed);
+        Assert.Equal(2, bridge.Opened.Count);
+    }
+
+    [Fact(Timeout = Guard)]
+    public async Task WithoutSettingsNothingIsOpenedWhenTheOldPauseEnds()
+    {
+        var bridge = new Harness();
+        var steps = new Steps();
+        steps.Run(() => _ = bridge.Connection.RunAsync());
+        FakeSocket socket = await bridge.Socket();
+        steps.Run(() => socket.Connected.SetResult(true));
+        await steps.Until(() => socket.HasSend);
+
+        bridge.Connection.Use(null, null);
+        await steps.Until(() => socket.Disposed);
+        bridge.Connection.Use(Harness.Address, new Token(Harness.Secret));
+        await steps.Until(() => bridge.Opened.Count == 2);
+        bridge.Opened[1].Socket.Connected.SetException(new IOException());
+        await steps.Until(() => bridge.Pausing);
+        (TimeSpan _, TaskCompletionSource<bool> over) = await bridge.Pause();
+
+        bridge.Connection.Use(null, null);
+        over.SetResult(true);
+        // Everything the connection can do without waiting is done when the next settings open a socket.
+        bridge.Connection.Use(OtherAddress, new Token(OtherSecret));
+        await steps.Until(() => bridge.Opened.Count == 3);
+
+        Assert.Equal(OtherAddress, bridge.Opened[2].Address);
+    }
+
+    [Theory(Timeout = Guard)]
+    [InlineData("ws://bridge.example")]
+    [InlineData("wss://bridge.example/?a=1")]
+    public async Task AnAddressThatTheSettingsWouldRefuseOpensNothing(string address)
+    {
+        var bridge = new Harness();
+        bridge.Start();
+        FakeSocket socket = await bridge.Connected();
+
+        bridge.Connection.Use(new Uri(address), new Token(OtherSecret));
+
+        Assert.Equal(new ConnectionState(ConnectionStatus.NotSetUp), bridge.Connection.State);
+        Assert.Equal("The address for the bridge may not be used. Not connecting.", bridge.Lines[^1]);
+        bridge.Connection.Use(OtherAddress, new Token(OtherSecret));
+        await HelloTo(bridge, OtherAddress, OtherSecret);
+        Assert.True(socket.Disposed);
+        Assert.Equal(2, bridge.Opened.Count);
+    }
+
+    [Fact(Timeout = Guard)]
+    public async Task UseReturnsWhileASendNeverFinishes()
+    {
+        var bridge = new Harness();
+        var steps = new Steps();
+        steps.Run(() => _ = bridge.Connection.RunAsync());
+        FakeSocket socket = await bridge.Socket();
+        steps.Run(() => socket.Connected.SetResult(true));
+        await steps.Until(() => socket.HasSend);
+
+        // The connection runs only when the test lets it, so Use cannot have waited for it.
+        bridge.Connection.Use(OtherAddress, new Token(OtherSecret));
+
+        Assert.False((await socket.Sending()).Done.Task.IsCompleted);
+        Assert.False(socket.Disposed);
+        await steps.Until(() => socket.Disposed);
+    }
+
+    [Fact(Timeout = Guard)]
+    public async Task IsConnectedOnlyAfterThreeSeconds()
+    {
+        var bridge = new Harness();
+        var connecting = new ConnectionState(ConnectionStatus.Connecting);
+        Assert.Equal(connecting, bridge.Connection.State);
+        bridge.Start();
+        FakeSocket socket = await bridge.Socket();
+        Assert.Equal(connecting, bridge.Connection.State);
+        DateTimeOffset at = bridge.Time.GetUtcNow();
+        socket.Connected.SetResult(true);
+        await socket.Sent();
+        await socket.Sent();
+
+        await bridge.Advance(ThreeSeconds - TimeSpan.FromTicks(1));
+        Assert.Equal(connecting, bridge.Connection.State);
+        bridge.Time.Advance(TimeSpan.FromTicks(1));
+        var connected = new ConnectionState(ConnectionStatus.Connected, Since: at);
+        Assert.Equal(connected, bridge.Connection.State);
+        Assert.Equal(connected, await Task.Run(() => bridge.Connection.State));
+
+        DateTimeOffset lost = bridge.Time.GetUtcNow();
+        await socket.Close();
+        (TimeSpan length, TaskCompletionSource<bool> _) = await bridge.Pause();
+        Assert.Equal(
+            new ConnectionState(ConnectionStatus.NotConnected, Reason: "the bridge closed it", NextAttempt: lost + length),
+            bridge.Connection.State);
+    }
+
+    [Theory(Timeout = Guard)]
+    [InlineData(1008)]
+    [InlineData(1001)]
+    public async Task ARefusedTokenNeverReadsAsConnectedAndARestartIsSaid(int status)
+    {
+        var bridge = new Harness();
+        bridge.Start();
+        FakeSocket socket = await bridge.Connected();
+        DateTimeOffset at = bridge.Time.GetUtcNow();
+        await socket.Close(status);
+        (TimeSpan length, TaskCompletionSource<bool> _) = await bridge.Pause();
+        bridge.Time.Advance(ThreeSeconds);
+
+        Assert.Equal(
+            status == 1008
+                ? new ConnectionState(ConnectionStatus.Refused, NextAttempt: at + length)
+                : new ConnectionState(
+                    ConnectionStatus.NotConnected, Reason: "the bridge is restarting", NextAttempt: at + length),
+            bridge.Connection.State);
+    }
+
+    [Fact(Timeout = Guard)]
+    public async Task AnOldAttemptThatFailsAfterTheChangeLeavesTheNewStateAndPauses()
+    {
+        var bridge = new Harness();
+        var steps = new Steps();
+        steps.Run(() => _ = bridge.Connection.RunAsync());
+        FakeSocket old = await bridge.Socket();
+
+        bridge.Connection.Use(OtherAddress, new Token(OtherSecret));
+        old.Connected.SetException(new IOException());
+        await steps.Until(() => bridge.Opened.Count == 2);
+
+        Assert.Equal(new ConnectionState(ConnectionStatus.Connecting), bridge.Connection.State);
+        Assert.False(bridge.Pausing);
+        bridge.Opened[1].Socket.Connected.SetException(new IOException());
+        await steps.Until(() => bridge.Pausing);
+        Assert.Equal(8, await bridge.Paused());
+    }
+
     [Fact(Timeout = Guard)]
     public async Task TheReasonIsAnErrorCodeAndNeverAnExceptionsText()
     {
@@ -539,6 +859,9 @@ public class BridgeConnectionTests
         FakeSocket socket = await bridge.Connected();
         await socket.FailRead(new InvalidOperationException(secretText));
         await bridge.Paused();
+        string state = bridge.Connection.State.ToString();
+        Assert.False(
+            state.Contains(Harness.Secret) || state.Contains("bridge.example"), "the state holds the token or the address");
 
         // Not Assert.DoesNotContain: its failure would print the token.
         Assert.False(

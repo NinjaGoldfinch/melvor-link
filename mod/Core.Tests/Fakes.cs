@@ -265,6 +265,7 @@ sealed class Harness
         Channel.CreateUnbounded<(TimeSpan, TaskCompletionSource<bool>)>();
     readonly LogLines _log = new();
     readonly List<string> _lines = [];
+    readonly List<(Uri Address, FakeSocket Socket)> _opened = [];
 
     public ManualTime Time { get; } = new();
     public BridgeConnection Connection { get; }
@@ -272,14 +273,27 @@ sealed class Harness
     /// <summary>Thrown instead of making a socket.</summary>
     public Exception? NoSocket { get; set; }
 
-    public Harness()
+    /// <summary>Every socket that was opened, with the address it was opened for.</summary>
+    public IReadOnlyList<(Uri Address, FakeSocket Socket)> Opened
+    {
+        get
+        {
+            lock (_opened) return _opened.ToList();
+        }
+    }
+
+    /// <summary>A pause that was asked for and not yet taken.</summary>
+    public async Task<(TimeSpan Length, TaskCompletionSource<bool> Over)> Pause() => await _pauses.Reader.ReadAsync();
+
+    public Harness(bool setUp = true)
     {
         Connection = new BridgeConnection(
-            Address, new Token(Secret), "a1b2",
-            _ =>
+            setUp ? Address : null, setUp ? new Token(Secret) : null, "a1b2",
+            to =>
             {
                 if (NoSocket is { } error) throw error;
                 var socket = new FakeSocket();
+                lock (_opened) _opened.Add((to, socket));
                 _sockets.Writer.TryWrite(socket);
                 return socket;
             },
