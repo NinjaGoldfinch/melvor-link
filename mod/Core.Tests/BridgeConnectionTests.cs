@@ -834,6 +834,108 @@ public class BridgeConnectionTests
     }
 
     [Fact(Timeout = Guard)]
+    public async Task WithoutSettingsAConnectedStateIsGoneAtOnceAndStaysGone()
+    {
+        var bridge = new Harness();
+        bridge.Start();
+        await bridge.Connected();
+        await bridge.Advance(ThreeSeconds);
+        Assert.Equal(ConnectionStatus.Connected, bridge.Connection.State.Status);
+
+        bridge.Connection.Use(null, null);
+
+        Assert.Equal(new ConnectionState(ConnectionStatus.NotSetUp), bridge.Connection.State);
+        bridge.Time.Advance(ThreeSeconds);
+        Assert.Equal(new ConnectionState(ConnectionStatus.NotSetUp), bridge.Connection.State);
+    }
+
+    [Fact(Timeout = Guard)]
+    public async Task WithoutSettingsTheStateOfAPauseIsGone()
+    {
+        var bridge = new Harness();
+        bridge.Start();
+        await (await bridge.Connected()).Close();
+        await bridge.Pause();
+        Assert.Equal(ConnectionStatus.NotConnected, bridge.Connection.State.Status);
+
+        bridge.Connection.Use(null, null);
+
+        Assert.Equal(new ConnectionState(ConnectionStatus.NotSetUp), bridge.Connection.State);
+    }
+
+    [Fact(Timeout = Guard)]
+    public async Task AnOldHelloThatFinishesAfterTheChangeDoesNotReadAsConnected()
+    {
+        var bridge = new Harness();
+        var steps = new Steps();
+        steps.Run(() => _ = bridge.Connection.RunAsync());
+        FakeSocket socket = await bridge.Socket();
+        steps.Run(() => socket.Connected.SetResult(true));
+        await steps.Until(() => socket.HasSend);
+
+        // The send's end waits first in line, so the connection sees it finished when it runs on.
+        (await socket.Sending()).Done.SetResult(true);
+        await steps.Posted();
+        bridge.Connection.Use(null, null);
+        await steps.Until(() => socket.Disposed);
+        bridge.Time.Advance(ThreeSeconds);
+
+        Assert.Equal(new ConnectionState(ConnectionStatus.NotSetUp), bridge.Connection.State);
+    }
+
+    [Fact(Timeout = Guard)]
+    public async Task AChangeEndsTheWaitAfterAnUnexpectedError()
+    {
+        var bridge = new Harness();
+        bridge.Start();
+        (await bridge.Socket()).Connected.SetException(new IOException());
+        (await bridge.Pause()).Over.SetException(new InvalidOperationException());
+        // No connection was made, so the only timer of this length is that wait.
+        await bridge.Time.Started(Backoff.Lasting);
+
+        Change(bridge, Changed.Both);
+
+        await HelloTo(bridge, OtherAddress, OtherSecret);
+    }
+
+    [Fact(Timeout = Guard)]
+    public async Task TheSameFailureAfterAChangeIsLoggedAgain()
+    {
+        var bridge = new Harness();
+        bridge.Start();
+        (await bridge.Socket()).Connected.SetException(new IOException());
+        await bridge.Pause();
+
+        Change(bridge, Changed.Address);
+        (await bridge.Socket()).Connected.SetException(new IOException());
+        await bridge.Pause();
+
+        Assert.Equal(2, bridge.Lines.Count(line => line.StartsWith("Could not connect")));
+    }
+
+    [Fact(Timeout = Guard)]
+    public async Task UseDoesNoneOfTheConnectionsWorkOnTheCallersThread()
+    {
+        var bridge = new Harness(setUp: false);
+        int caller = 0;
+        bool openedByCaller = false;
+        bridge.Opening = () => openedByCaller |= Environment.CurrentManagedThreadId == Volatile.Read(ref caller);
+
+        // On the pool, with no context of the test's that would hold back what runs inside Use. The connection
+        // is waiting for its settings when RunAsync returns.
+        await Task.Run(() =>
+        {
+            _ = bridge.Connection.RunAsync();
+            Volatile.Write(ref caller, Environment.CurrentManagedThreadId);
+            bridge.Connection.Use(OtherAddress, new Token(OtherSecret));
+            Volatile.Write(ref caller, 0);
+        });
+
+        await bridge.Socket();
+        Assert.False(openedByCaller);
+    }
+
+    [Fact(Timeout = Guard)]
     public async Task TheReasonIsAnErrorCodeAndNeverAnExceptionsText()
     {
         string secretText = $"{Harness.Address} {Harness.Secret}";

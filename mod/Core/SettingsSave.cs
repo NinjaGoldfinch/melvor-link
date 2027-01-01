@@ -177,12 +177,20 @@ public static partial class SettingsFile
         LoadedSettings saved = Parse(bytes);
         bool inForce = (off == null || saved.Alerts.Off == off)
             && numbers.All(n => n.Number.Set(saved.Alerts, n.Value) == saved.Alerts)
-            && (address == null || (string?)root["address"] == address)
-            && (token == null || (string?)root["token"] == token);
+            && Holds(bytes, "address", address)
+            && Holds(bytes, "token", token);
         if (!inForce) return SaveResult.Refused("The new settings would not be used. Nothing was saved.");
 
         Replace(path, bytes, move, write);
         return SaveResult.Done(saved);
+    }
+
+    // Whether the new bytes hold this text. The writer changes half a surrogate pair without saying so.
+    static bool Holds(byte[] bytes, string key, string? value)
+    {
+        if (value == null) return true;
+        using JsonDocument written = JsonDocument.Parse(bytes);
+        return written.RootElement.GetProperty(key).GetString() == value;
     }
 
     // The old text, "{}" when there is nothing to lose, or why it must not be overwritten.

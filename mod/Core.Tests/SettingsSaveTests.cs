@@ -457,6 +457,20 @@ public sealed class SettingsSaveTests : IDisposable
             "The address must be wss://, or ws:// to this computer only.");
     }
 
+    // Built here, because an attribute's text loses a lone surrogate.
+    [Theory]
+    [InlineData(0xD800)]
+    [InlineData(0xDBFF)]
+    [InlineData(0xDC00)]
+    public void AnAddressThatWouldBeWrittenAsAnotherIsNotSaved(int half)
+    {
+        Write(Old);
+
+        AssertRefused(
+            new SettingsChange { Address = There + "/" + (char)half },
+            "The new settings would not be used. Nothing was saved.");
+    }
+
     [Fact]
     public void AnUnknownGroupIsRefused()
     {

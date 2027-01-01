@@ -140,6 +140,9 @@ sealed class Steps : SynchronizationContext
         finally { SetSynchronizationContext(before); }
     }
 
+    /// <summary>Completes once a step waits to be run.</summary>
+    public async Task Posted() => await _waiting.Reader.WaitToReadAsync();
+
     public async Task Until(Func<bool> done)
     {
         while (!done()) Run(await _waiting.Reader.ReadAsync());
@@ -273,6 +276,9 @@ sealed class Harness
     /// <summary>Thrown instead of making a socket.</summary>
     public Exception? NoSocket { get; set; }
 
+    /// <summary>Called as a socket is made, on the thread that makes it.</summary>
+    public Action? Opening { get; set; }
+
     /// <summary>Every socket that was opened, with the address it was opened for.</summary>
     public IReadOnlyList<(Uri Address, FakeSocket Socket)> Opened
     {
@@ -291,6 +297,7 @@ sealed class Harness
             setUp ? Address : null, setUp ? new Token(Secret) : null, "a1b2",
             to =>
             {
+                Opening?.Invoke();
                 if (NoSocket is { } error) throw error;
                 var socket = new FakeSocket();
                 lock (_opened) _opened.Add((to, socket));
